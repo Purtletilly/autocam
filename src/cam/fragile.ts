@@ -174,6 +174,16 @@ function distToSeg(p: V, s: Loop[number]): number {
   if ((((d % TAU) + TAU) % TAU) <= sweepOf(s) + 1e-12) return Math.abs(Math.hypot(p.x - s.c.x, p.y - s.c.y) - s.r)
   return ends
 }
+/** Unit tangent of a segment at its start (end = 0) or its end (end = 1), in the direction of travel. */
+function tangentAt(s: Loop[number], end: 0 | 1): V {
+  if (s.kind === 'line') {
+    const l = Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y) || 1
+    return { x: (s.b.x - s.a.x) / l, y: (s.b.y - s.a.y) / l }
+  }
+  const p = end ? s.b : s.a
+  const rx = (p.x - s.c.x) / s.r, ry = (p.y - s.c.y) / s.r
+  return s.ccw ? { x: -ry, y: rx } : { x: ry, y: -rx }
+}
 const distToLoop = (p: V, l: Loop) => l.reduce((m, s) => Math.min(m, distToSeg(p, s)), Infinity)
 
 const shiftLoop = (l: Loop, dx: number, dy: number): Loop => l.map((s) => s.kind === 'line'
@@ -263,9 +273,11 @@ function thinPlaces(inp: PartInput, t: number): ThinRaw[] {
     inp.pockets.forEach((p, k) => { if (p.floorZ < h - 1e-4) removed.push(...pocketRegions[k]) })
     let material = minus(outline, union(removed))
     // clean rounding slivers (< 0.001 in) left between loops that share a boundary (e.g. an island that is a hole)
-    material = offset(offset(material, -0.0005), 0.0005)
+    // material = offset(offset(material, -0.0005), 0.0005)
     if (!material.length) return
-    const opened = offset(offset(material, -d), d)
+    // (the eroded shape is thinned out before it is grown back: dense chord vertices make Clipper's offset very slow,
+    // and the opening only has to find candidates - the rays measure on the exact material)
+    const opened = offset(ClipperLib.Clipper.CleanPolygons(offset(material, -d), 0.0003 * S), d)
     const removedByOpening = minus(material, opened)
     if (!removedByOpening.length) return
     // drop slivers narrower than 0.002 in; keep the rest slightly grown so the boundary lies inside it
@@ -273,11 +285,27 @@ function thinPlaces(inp: PartInput, t: number): ThinRaw[] {
     if (!sig.length) return
     const edges = edgesOf(material)
     // owners of the boundary (for naming)
-    const owners: { loop: Loop; owner: Owner; id: number }[] = [
+    const owners: { loop: Loop; owner: Owner; id: number; edge: boolean }[] = [
       ...inp.profiles.map((loop) => ({ loop, owner: 'outline' as Owner })),
       ...inp.openings.map((loop) => ({ loop, owner: 'opening' as Owner })),
       ...inp.pockets.filter((p) => p.floorZ < h - 1e-4).flatMap((p) => [p.loop, ...p.islands].map((loop) => ({ loop, owner: 'pocket' as Owner }))),
-    ].map((o, id) => ({ ...o, id }))
+    ].map((o, id) => ({
+      ...o, id,
+      // a pocket open to the part edge (shoulder, rabbet) makes the part's edge at this level: name it like the outline
+      edge: o.owner === 'outline' || (o.owner === 'pocket' && o.loop.some((sg) => inp.profiles.some((pl) => distToLoop(sg.a, pl) < 1e-4 && distToLoop(sg.b, pl) < 1e-4))),
+    }))
+    // Corners sharper than 30 degrees on the material side (outline/openings: material left; pockets: right).
+    const sharp: { deg: number; at: V }[] = []
+    for (const o of owners) {
+      const l = o.loop
+      for (let i = 0; i < l.length; i++) {
+        const t1 = tangentAt(l[i], 1), t2 = tangentAt(l[(i + 1) % l.length], 0)
+        const turn = Math.atan2(t1.x * t2.y - t1.y * t2.x, t1.x * t2.x + t1.y * t2.y)
+        const inside = o.owner === 'pocket' ? Math.PI + turn : Math.PI - turn
+        const deg = (inside * 180) / Math.PI
+        if (deg < 30 - 1e-6) sharp.push({ deg, at: l[i].b })
+      }
+    }
     const ownerAt = (p: V) => {
       let best = owners[0], bd = Infinity
       for (const o of owners) { const dd = distToLoop(p, o.loop); if (dd < bd) { bd = dd; best = o } }
@@ -317,18 +345,22 @@ function thinPlaces(inp: PartInput, t: number): ThinRaw[] {
         }
       }
       if (!best) continue
-      const { e, f } = best
-      const adjacent = e.path === f.path && ((e.idx + 1) % e.n === f.idx || (f.idx + 1) % f.n === e.idx)
-      const pointDeg = adjacent ? (Math.acos(Math.max(-1, Math.min(1, -(e.nx * f.nx + e.ny * f.ny)))) * 180) / Math.PI : undefined
+      // a corner sharper than 30 degrees inside this piece: the material comes to a point
+      let point: { deg: number; at: V } | undefined
+      for (const c of sharp) {
+        if (c.at.x < box.minx - 0.02 || c.at.x > box.maxx + 0.02 || c.at.y < box.miny - 0.02 || c.at.y > box.maxy + 0.02) continue // the tip itself is narrower than a sliver
+        if (!point || c.deg < point.deg) point = c
+      }
+      const pointDeg = point?.deg
       const oa = ownerAt(best.p), ob = ownerAt(best.q)
       let kind: ThinRaw['kind']
-      if (oa.id === ob.id) kind = oa.owner === 'pocket' ? 'rib' : 'tab'
-      else if (oa.owner === 'outline' || ob.owner === 'outline') kind = 'wall'
+      if (oa.id === ob.id) kind = oa.owner === 'pocket' && !oa.edge ? 'rib' : 'tab'
+      else if (oa.edge || ob.edge) kind = 'wall'
       else if (oa.owner === 'opening' && ob.owner === 'opening') kind = 'web'
       else kind = 'rib'
       out.push({
         kind, value: pointDeg !== undefined ? 0 : best.u, pointDeg, depth,
-        at: { x: (best.p.x + best.q.x) / 2, y: (best.p.y + best.q.y) / 2 }, box,
+        at: point ? point.at : { x: (best.p.x + best.q.x) / 2, y: (best.p.y + best.q.y) / 2 }, box,
       })
     }
   })
@@ -511,6 +543,9 @@ function regionPoint(outer: Loop, islands: Loop[]): V {
   xs.sort((m, n) => m - n)
   return xs.length >= 2 ? { x: (xs[0] + xs[1]) / 2, y: c.y } : c
 }
+
+/** Forget cached results (tests measure cold timings with it). */
+export function clearFragileCache() { partCache.clear() }
 
 // Per-Detection cache: the UI regenerates for every tool on each change; the analysis does not depend on the tool.
 const detCache = new WeakMap<Detection, Map<string, FragileResult>>()
