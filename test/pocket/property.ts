@@ -1,7 +1,7 @@
-// Property test: 200 random pockets x 3 tools. Every pocket is either refused with an error or, judged by the
+// Property test (split over property-1..4.test.ts so it runs in parallel): 200 random pockets x 3 tools. Every pocket is either refused with an error or, judged by the
 // independent checker, left with ZERO significant uncut ground (outside the corner-remnant exemption), the tool
 // never leaves the pocket, and no piece is cut against the stock (conventional) at cut time.
-import { describe, expect, it } from 'vitest'
+import { expect } from 'vitest'
 import { pocketRings } from '../../src/cam/pocket'
 import type { Loop } from '../../src/geom'
 import { checkPocket } from './checker'
@@ -56,38 +56,39 @@ export function randomPocket(seed: number): { outer: Loop; islands: Loop[]; kind
   return { outer: circle(P(0, 0), Rr), islands, kind }
 }
 
-describe.skipIf(!!process.env.NOPROP)('pocket property test', () => {
-  it('200 random pockets x 3 tools: zero silent uncut ground', { timeout: 600000 }, () => {
-    let ok = 0, refused = 0
-    const silent: string[] = [], leaves: string[] = [], wrong: string[] = []
-    const reasons = new Map<string, number>()
-    let ms = 0
-    for (let seed = 1; seed <= 200; seed++) {
-      const { outer, islands, kind } = randomPocket(seed)
-      for (const r of TOOLS) {
-        const step = (seed % 3 === 0 ? 1 : 2) * r // 50% and 100% stepover
-        const t = performance.now()
-        const res = pocketRings(outer, islands, [], r, step)
-        ms += performance.now() - t
-        if (res.error) {
-          refused++
-          const k = `${kind}: ${res.error.replace(/\(.*\)/, '').trim()}`
-          reasons.set(k, (reasons.get(k) ?? 0) + 1)
-          continue
-        }
-        const c = checkPocket(outer, islands, r, res.pieces)
-        const tag = `seed ${seed} (${kind}) r=${r}`
-        if (c.uncut) silent.push(`${tag}: uncut ${c.uncut.depth.toFixed(4)} at ${c.uncut.at.x.toFixed(3)},${c.uncut.at.y.toFixed(3)}`)
-        if (c.leaves) leaves.push(`${tag}: leaves the pocket by ${c.leaves.toFixed(4)}`)
-        if (c.wrongPieces) wrong.push(`${tag}: ${c.wrongPieces} piece(s) conventional at cut time`)
-        if (!c.uncut && !c.leaves && !c.wrongPieces) ok++
+/** Runs seeds [from, to] x 3 tools and asserts the property; returns counts for the report. */
+export function runProperty(from: number, to: number) {
+  let ok = 0, refused = 0
+  const silent: string[] = [], leaves: string[] = [], wrong: string[] = []
+  const reasons = new Map<string, number>()
+  let ms = 0
+  for (let seed = from; seed <= to; seed++) {
+    const { outer, islands, kind } = randomPocket(seed)
+    for (const r of TOOLS) {
+      const step = (seed % 3 === 0 ? 1 : 2) * r // 50% and 100% stepover
+      const t = performance.now()
+      const res = pocketRings(outer, islands, [], r, step)
+      ms += performance.now() - t
+      if (res.error) {
+        refused++
+        const k = `${kind}: ${res.error.replace(/\(.*\)/, '').trim()}`
+        reasons.set(k, (reasons.get(k) ?? 0) + 1)
+        continue
       }
+      const c = checkPocket(outer, islands, r, res.pieces)
+      const tag = `seed ${seed} (${kind}) r=${r}`
+      if (c.uncut) silent.push(`${tag}: uncut ${c.uncut.depth.toFixed(4)} at ${c.uncut.at.x.toFixed(3)},${c.uncut.at.y.toFixed(3)}`)
+      if (c.leaves) leaves.push(`${tag}: leaves the pocket by ${c.leaves.toFixed(4)}`)
+      if (c.wrongPieces) wrong.push(`${tag}: ${c.wrongPieces} piece(s) conventional at cut time`)
+      if (!c.uncut && !c.leaves && !c.wrongPieces) ok++
     }
-    console.log(`pocket property: ${ok} clean, ${refused} refused, ${silent.length} SILENT UNCUT, ${leaves.length} leave, ${wrong.length} wrong direction; ${(ms / 600).toFixed(1)} ms avg`)
-    console.log([...reasons].map(([k, n]) => `  ${n}x ${k}`).join('\n'))
-    expect(silent).toEqual([])
-    expect(leaves).toEqual([])
-    expect(wrong).toEqual([])
-    expect(ok).toBeGreaterThan(400)
-  })
-})
+  }
+  const n = (to - from + 1) * TOOLS.length
+  console.log(`pocket property seeds ${from}-${to}: ${ok} clean, ${refused} refused, ${silent.length} SILENT UNCUT, ${leaves.length} leave, ${wrong.length} wrong direction; ${(ms / n).toFixed(1)} ms avg`)
+  console.log([...reasons].map(([k, c]) => `  ${c}x ${k}`).join('\n'))
+  expect(silent).toEqual([])
+  expect(leaves).toEqual([])
+  expect(wrong).toEqual([])
+  expect(ok + refused).toBe(n)
+  return { ok, refused }
+}

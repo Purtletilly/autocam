@@ -487,7 +487,7 @@ export const SIMPLIFY_TOL = 5e-6
  * thousands of short lines): every dropped vertex is within SIMPLIFY_TOL of the chord that replaces it, so the
  * geometry moves by at most that. Far fewer, longer segments make the offset fast and free of zig-zags.
  */
-function simplifyLines(segs: Seg[]): Seg[] {
+export function simplifyLines(segs: Seg[]): Seg[] {
   const n = segs.length
   if (n < 4) return segs
   // start at a non-line segment or a sharp corner so runs do not wrap

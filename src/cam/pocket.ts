@@ -12,6 +12,7 @@
 //   against the stock that is present when it is cut, in the real cutting order.
 
 import ClipperLib from 'clipper-lib'
+import { simplifyLines } from './offset'
 import { arcSweep, endTangent, Loop, loopBBox, sampleLoop, segLength, shiftLoop, startTangent, V } from '../geom'
 
 const S = 100000 // clipper works in integers: 1 unit = 0.00001 in
@@ -26,6 +27,8 @@ const area = (ps: Path[]) => ps.reduce((t, p) => t + ClipperLib.Clipper.Area(p),
 export const TARGET = 0.0025
 /** ...and refuses the pocket when anything wider than 2 x REFUSE (0.0056 in) is left. */
 export const REFUSE = 0.0028
+/** Swept bands are computed this much narrower than the tool (well below the 0.0056 in sliver limit). */
+const SWEEP_SHRINK = 0.0003
 const ROUNDS = [1, 1 / 2, 1 / 4, 1 / 10, 1 / 10]
 const MAX_CANDIDATES = 400
 
@@ -107,17 +110,43 @@ function densify(g: V[], maxStep: number, closed = true): V[] {
   return out
 }
 
-/** Drop points that lie on the straight line between their neighbours. */
+/** Tool-path vertices within this of the chord between their neighbours are dropped (moves the path <= this). */
+const PATH_TOL = 1e-4
+
+/** simplify() for a closed ring (keeps at least a triangle). */
+function simplifyRing(pts: V[], tol: number): V[] {
+  if (pts.length < 4) return pts
+  const open = simplify([...pts, pts[0]], tol)
+  open.pop()
+  return open.length >= 3 ? open : pts
+}
+
+/**
+ * Greedy chord simplification of an open polyline: each chord is extended while EVERY skipped point stays within
+ * tol of it, so the path moves by at most tol.
+ */
 function simplify(pts: V[], tol = 0.0005): V[] {
   if (pts.length < 3) return pts
   const out = [pts[0]]
-  for (let i = 1; i < pts.length - 1; i++) {
-    const a = out[out.length - 1], b = pts[i + 1], p = pts[i]
-    const dx = b.x - a.x, dy = b.y - a.y
-    const l = Math.hypot(dx, dy) || 1
-    if (Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / l > tol) out.push(p)
+  let i = 0
+  while (i < pts.length - 1) {
+    let j = i + 1
+    for (let k = i + 2; k < pts.length && k - i < 2000; k++) {
+      const a = pts[i], b = pts[k]
+      const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy)
+      if (L < 1e-12) break
+      let ok = true
+      for (let q = i + 1; q < k; q++) {
+        const p = pts[q]
+        const t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (L * L)
+        if (t < 0 || t > 1 || Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / L > tol) { ok = false; break }
+      }
+      if (!ok) break
+      j = k
+    }
+    out.push(pts[j])
+    i = j
   }
-  out.push(pts[pts.length - 1])
   return out
 }
 
@@ -210,13 +239,15 @@ class Reach {
 /** Ground the tool sweeps along the pieces (union of swept discs). */
 function sweptAll(pieces: Piece[], r: number): Path[] {
   if (!pieces.length) return []
-  const co = new ClipperLib.ClipperOffset(2, 0.0004 * S)
+  // Slightly narrower than the tool (SWEEP_SHRINK, and inscribed round joins): conservative, and bands of
+  // laps one tool diameter apart do not touch exactly (exact tangencies make Clipper very slow).
+  const co = new ClipperLib.ClipperOffset(2, 0.0008 * S)
   for (const pc of pieces) {
     const pts = pc.pts.length === 1 ? [pc.pts[0], { x: pc.pts[0].x + 1e-5, y: pc.pts[0].y }] : pc.pts
     co.AddPath(toPath(pts), ClipperLib.JoinType.jtRound, pc.closed && pts.length > 2 ? ClipperLib.EndType.etClosedLine : ClipperLib.EndType.etOpenRound)
   }
   const out: Path[] = []
-  co.Execute(out, r * S)
+  co.Execute(out, (r - SWEEP_SHRINK) * S)
   return out
 }
 
@@ -281,15 +312,15 @@ function runsNear(path: V[], closed: boolean, target: Path[] | Reach, r: number,
       const run: V[] = []
       while (keep[k] && seen < n) { run.push(dense[k]); k = (k + 1) % n; seen++ }
       run.push(dense[k]) // include the point where the run leaves reach so the last stretch is cut too
-      if (run.length >= 2) out.push({ pts: simplify(run), closed: false })
+      if (run.length >= 2) out.push({ pts: simplify(run, PATH_TOL), closed: false })
     }
   } else {
     let run: V[] = []
     for (let k = 0; k < n; k++) {
       if (keep[k]) run.push(dense[k])
-      else if (run.length) { if (run.length >= 2) out.push({ pts: simplify(run), closed: false }); run = [] }
+      else if (run.length) { if (run.length >= 2) out.push({ pts: simplify(run, PATH_TOL), closed: false }); run = [] }
     }
-    if (run.length >= 2) out.push({ pts: simplify(run), closed: false })
+    if (run.length >= 2) out.push({ pts: simplify(run, PATH_TOL), closed: false })
   }
   return out
 }
@@ -303,8 +334,9 @@ function shorterRun(pc: Piece, allTarget: Path[], r: number): Piece {
   for (const p of pc.pts) { minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x); miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y) }
   const m = r + 0.01
   const target = within(allTarget, [toPath([{ x: minx - m, y: miny - m }, { x: maxx + m, y: miny - m }, { x: maxx + m, y: maxy + m }, { x: minx - m, y: maxy + m }])])
-  const full = opening(minus(target, sweptAll([pc], r)), TARGET * 0.5)
-  const fullLeft = area(full)
+  const fullRaw = minus(target, sweptAll([pc], r))
+  const fullRawA = area(fullRaw)
+  let fullLeft = -1
   const pts = densify(pc.pts, Math.max(0.005, r / 4))
   const n = pts.length
   if (n < 8) return pc
@@ -312,9 +344,13 @@ function shorterRun(pc: Piece, allTarget: Path[], r: number): Piece {
     const len = Math.max(2, Math.round(n * frac))
     for (let s0 = 0; s0 < n; s0 += Math.max(1, Math.floor(n / 8))) {
       const run = Array.from({ length: len + 1 }, (_, k) => pts[(s0 + k) % n])
-      const cand: Piece = { pts: simplify(run), closed: false }
-      const left = opening(minus(target, sweptAll([cand], r)), TARGET * 0.5)
-      if (area(left) <= fullLeft + 1e-9) return cand
+      const cand: Piece = { pts: simplify(run, PATH_TOL), closed: false }
+      const raw = minus(target, sweptAll([cand], r))
+      const rawA = area(raw)
+      if (rawA <= fullRawA + 2e-7) return cand // clears as much (to within a sliver's area)
+      if (rawA > fullRawA + 1e-4) continue // leaves real ground the full lap clears
+      if (fullLeft < 0) fullLeft = area(opening(fullRaw, TARGET * 0.5))
+      if (area(opening(raw, TARGET * 0.5)) <= fullLeft + 1e-9) return cand
     }
   }
   return pc
@@ -352,12 +388,15 @@ function cornerZones(loops: Loop[], r: number): { c: V; R: number }[] {
     for (let i = 0; i < n; i++) {
       let T = turn[i], j = (i + 1) % n, run = 0
       disc(endTangent(l[i]), l[i].b, startTangent(l[j]), l[j].a, T)
+      // the most concave window starting here (its disc is the largest one)
+      let bestT = T, bestJ = j
       for (let g = 0; g < n - 2 && run + len[j] <= 2 * r; g++) {
         T += sw[j] + turn[j]
         run += len[j]
         j = (j + 1) % n
-        disc(endTangent(l[i]), l[i].b, startTangent(l[j]), l[j].a, T)
+        if (T > bestT) { bestT = T; bestJ = j }
       }
+      if (bestJ !== (i + 1) % n) disc(endTangent(l[i]), l[i].b, startTangent(l[bestJ]), l[bestJ].a, bestT)
       const s = l[i]
       if (s.kind === 'arc' && s.ccw && s.r < r) disc(startTangent(s), s.a, endTangent(s), s.b, arcSweep(s))
     }
@@ -392,13 +431,16 @@ function orientForClimb(pieces: Piece[], inRegion: (p: V) => boolean, isWall: (p
       for (let j = 0; j < k; j++) {
         const t = (j + 0.5) / k
         const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+        // material the cutter edge meets: just beyond the disc, uncut stock or finished wall
         let R = false, Lf = false
-        for (const dd of [r - 0.001, r - 0.003, 0.7 * r]) {
-          if (!R && stock({ x: p.x + uy * dd, y: p.y - ux * dd })) R = true
-          if (!Lf && stock({ x: p.x - uy * dd, y: p.y + ux * dd })) Lf = true
+        for (const dd of [r + 0.004, r + 0.012]) {
+          const qr = { x: p.x + uy * dd, y: p.y - ux * dd }, ql = { x: p.x - uy * dd, y: p.y + ux * dd }
+          if (!R && (stock(qr) || isWall(qr))) R = true
+          if (!Lf && (stock(ql) || isWall(ql))) Lf = true
         }
         if (R && Lf) {
-          const dd = r + 0.003
+          // a slot: the finished wall decides, if only one side has one
+          const dd = r + 0.004
           R = isWall({ x: p.x + uy * dd, y: p.y - ux * dd })
           Lf = isWall({ x: p.x - uy * dd, y: p.y + ux * dd })
         }
@@ -421,7 +463,9 @@ function orientForClimb(pieces: Piece[], inRegion: (p: V) => boolean, isWall: (p
  * @param r         tool radius
  * @param step      stepover distance
  */
-export function pocketRings(outer: Loop, islands: Loop[], profiles: Loop[], r: number, step: number): PocketResult {
+export function pocketRings(outer0: Loop, islands0: Loop[], profiles: Loop[], r: number, step: number): PocketResult {
+  // spline / ellipse edges flattened into many short lines: one chord per run within 5e-6 in
+  const outer = simplifyLines(outer0), islands = islands0.map(simplifyLines)
   const tol = 0.0003
   const region: Path[] = [
     orient(toPath(sampleLoop(outer, tol)), true),
@@ -453,23 +497,34 @@ export function pocketRings(outer: Loop, islands: Loop[], profiles: Loop[], r: n
     }
     return inside < 8 && inside <= 6
   })
-  const zonePaths = zones.length ? union(zones.map((z) => discPath(z.c, z.R)), []) : []
+  // significant ground outside the exemption zones (only zones near what survives the opening can matter:
+  // opening(A - Z) is inside opening(A))
+  const significant = (A: Path[]): Path[] => {
+    const open = opening(A, REFUSE)
+    if (!open.length || !zones.length) return open
+    const m = (2 * REFUSE + 0.001) * S
+    const boxes = open.map(pathBox)
+    const near = zones.filter((z) => boxes.some((b) =>
+      z.c.x * S + z.R * S >= b.minx - m && z.c.x * S - z.R * S <= b.maxx + m && z.c.y * S + z.R * S >= b.miny - m && z.c.y * S - z.R * S <= b.maxy + m))
+    if (!near.length) return open
+    return opening(minus(A, union(near.map((z) => discPath(z.c, z.R)), [])), REFUSE)
+  }
   const reachable = within(rawOffset(allowed, r + 0.0005), region)
-  const unreachable = minus(minus(region, reachable), zonePaths)
-  if (opening(unreachable, REFUSE).length)
+  if (significant(minus(region, reachable)).length)
     return { pieces: [], error: 'Tool cannot reach all of this pocket (a neighbouring part, island or narrow section is too close for this tool).' }
 
   // Concentric laps, outermost first (stopping before Clipper would shrink the region past its size).
   const layers: Path[][] = []
   for (let k = 0, cur = allowed; cur.length && k < 5000; k++) {
     layers.push(cur)
-    cur = offset(allowed, -(k + 1) * step)
+    cur = offset(cur, -step) // erosions compose: same as eroding `allowed` by (k + 1) * step, much cheaper
   }
   // Inside-out; the innermost lap is kept however small.
   const rings: V[][] = []
   for (const layer of layers.reverse()) {
     for (const p of layer) {
-      const pts = fromPath(p)
+      // drop vertices within PATH_TOL of the chord: dense rings make every later sweep / boolean slow
+      const pts = simplifyRing(fromPath(p), PATH_TOL)
       if (pts.length >= 2) rings.push(pts)
     }
   }
@@ -477,8 +532,9 @@ export function pocketRings(outer: Loop, islands: Loop[], profiles: Loop[], r: n
 
   // Rest-machining: clear whatever the laps left, in rounds of finer candidate spacing.
   let restCount = 0
+  let uncut = minus(reachable, sweptAll(pieces, r))
   for (const frac of ROUNDS) {
-    const left = opening(minus(reachable, sweptAll(pieces, r)), TARGET)
+    const left = opening(uncut, TARGET)
     if (!left.length) break
     const sp = Math.max(frac * r, 0.004)
     // tool centres that can touch the uncut ground, and contours inside that set
@@ -487,7 +543,7 @@ export function pocketRings(outer: Loop, islands: Loop[], profiles: Loop[], r: n
     for (let k = 1; cands.length < MAX_CANDIDATES; k++) {
       const c = offset(D, -k * sp)
       if (!c.length) break
-      for (const p of c) if (p.length >= 2 && cands.length < MAX_CANDIDATES) cands.push(fromPath(p))
+      for (const p of c) if (p.length >= 2 && cands.length < MAX_CANDIDATES) cands.push(simplifyRing(fromPath(p), PATH_TOL))
     }
     // a component too thin for any contour: run along its own boundary pulled in slightly
     if (!cands.length) for (const p of offset(D, -0.001)) cands.push(fromPath(p))
@@ -506,19 +562,19 @@ export function pocketRings(outer: Loop, islands: Loop[], profiles: Loop[], r: n
         pieces = [...pieces, pc]
         restCount++
         todo = minus(todo, sw)
+        uncut = minus(uncut, sw)
         gained = true
       }
       if (gained) { reach = null }
     }
   }
-  const residual = minus(minus(reachable, sweptAll(pieces, r)), zonePaths)
-  const res = opening(residual, REFUSE)
+  const res = significant(uncut)
   if (res.length)
     return { pieces: [], error: `Could not clear all of this pocket (${(area(res) * 1000).toFixed(2)} thousandths of a sq in would be left uncut).` }
 
-  // Direction from the stock present at cut time.
-  const regionR = new Region(region, 0.05)
-  pieces = orientForClimb(pieces, (p) => regionR.has(p), (p) => !freeR.has(p), r)
+  // Direction from the stock present at cut time. Outside the part (where a shoulder runs off) the sheet is
+  // still there: outlines are cut last, so the space between parts counts as stock too.
+  pieces = orientForClimb(pieces, (p) => freeR.has(p), (p) => !freeR.has(p), r)
   return { pieces, restPieces: restCount }
 }
 

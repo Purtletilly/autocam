@@ -140,12 +140,14 @@ export function exemptions(loops: Loop[], r: number): Exempt[] {
     for (let i = 0; i < n; i++) {
       let T = turn[i], j = (i + 1) % n, run = 0
       disc(tangentAt(l[i], true), l[i].b, tangentAt(l[j], false), l[j].a, T)
+      let bestT = T, bestJ = j
       for (let g = 0; g < n - 2 && run + len[j] <= 2 * r; g++) {
         T += sw[j] + turn[j]
         run += len[j]
         j = (j + 1) % n
-        disc(tangentAt(l[i], true), l[i].b, tangentAt(l[j], false), l[j].a, T)
+        if (T > bestT) { bestT = T; bestJ = j }
       }
+      if (bestJ !== (i + 1) % n) disc(tangentAt(l[i], true), l[i].b, tangentAt(l[bestJ], false), l[bestJ].a, bestT)
       const s = l[i]
       if (s.kind === 'arc' && s.ccw && s.r < r) disc(tangentAt(s, false), s.a, tangentAt(s, true), s.b, arcSweepOf(s))
     }
@@ -177,7 +179,33 @@ export function checkPocket(outer: Loop, islands: Loop[], r: number, pieces: Che
   const loops = [outer, ...islands]
   const outerPoly = polyOf(outer), islandPolys = islands.map(polyOf)
   const inRegion = (p: V) => pip(p, outerPoly) && !islandPolys.some((q) => pip(p, q))
-  const dWall = (p: V) => Math.min(...loops.map((l) => Math.min(...l.map((s) => ptSeg(p, s)))))
+  // distance to the pocket boundary: exact segments, found through a grid of their boxes
+  const wallSegs = loops.flat()
+  const wallGrid = new Map<string, number[]>()
+  const WC = 0.05
+  wallSegs.forEach((s, i) => {
+    const pts = s.kind === 'line' ? [s.a, s.b] : polyOf([s]).concat([s.b])
+    const xs = pts.map((q) => q.x), ys = pts.map((q) => q.y)
+    for (let x = Math.floor(Math.min(...xs) / WC); x <= Math.floor(Math.max(...xs) / WC); x++)
+      for (let y = Math.floor(Math.min(...ys) / WC); y <= Math.floor(Math.max(...ys) / WC); y++) {
+        const k = `${x},${y}`
+        const l = wallGrid.get(k); if (l) l.push(i); else wallGrid.set(k, [i])
+      }
+  })
+  const dWall = (p: V) => {
+    // rings of cells around p; a segment only in ring k+1 or farther is at least k * WC away
+    const cx = Math.floor(p.x / WC), cy = Math.floor(p.y / WC)
+    let best = Infinity
+    for (let ring = 0; ring < 400 && (ring - 1) * WC < best; ring++) {
+      for (let x = cx - ring; x <= cx + ring; x++) for (let y = cy - ring; y <= cy + ring; y++) {
+        if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) !== ring) continue
+        const l = wallGrid.get(`${x},${y}`)
+        if (l) for (const i of l) best = Math.min(best, ptSeg(p, wallSegs[i]))
+      }
+    }
+    return best
+  }
+
 
   const segs: LineS[] = []
   const pieceSegs: LineS[][] = pieces.map((pc) => {
@@ -246,14 +274,17 @@ export function checkPocket(outer: Loop, islands: Loop[], r: number, pieces: Che
       for (let k = 0; k < n; k++) {
         const t = (k + 0.5) / n
         const p = P(s.a.x + (s.b.x - s.a.x) * t, s.a.y + (s.b.y - s.a.y) * t)
+        // material met by the cutter edge, just beyond the disc: uncut stock, or finished wall (closed pockets)
         let R = false, Lf = false
-        for (const dd of [r - 0.001, r - 0.003, 0.7 * r]) {
-          if (stock(P(p.x + uy * dd, p.y - ux * dd))) R = true
-          if (stock(P(p.x - uy * dd, p.y + ux * dd))) Lf = true
+        const wall = (q: V) => !opts.mayLeave && !inRegion(q)
+        for (const dd of [r + 0.004, r + 0.012]) {
+          const qr = P(p.x + uy * dd, p.y - ux * dd), ql = P(p.x - uy * dd, p.y + ux * dd)
+          if (stock(qr) || wall(qr)) R = true
+          if (stock(ql) || wall(ql)) Lf = true
         }
         if (R && Lf && !opts.mayLeave) {
           // slot: judged by the finished wall just beyond the cutter, if only one side has one
-          const dd = r + 0.003
+          const dd = r + 0.004
           R = !inRegion(P(p.x + uy * dd, p.y - ux * dd))
           Lf = !inRegion(P(p.x - uy * dd, p.y + ux * dd))
         }
