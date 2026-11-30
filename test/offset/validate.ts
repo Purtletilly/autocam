@@ -1,7 +1,7 @@
 // Independent validator for offset loops (shares nothing with src/cam/offset.ts).
 import type { Loop, V } from '../../src/geom'
-import { polyOf, ptSeg } from '../pocket/checker'
-import { signedArea } from '../pocket/shapes'
+import { exemptions, polyOf, ptSeg } from '../pocket/checker'
+import { reverse, signedArea } from '../pocket/shapes'
 
 const f4 = (n: number) => (Math.abs(n) < 5e-5 ? 0 : n).toFixed(4)
 
@@ -36,8 +36,16 @@ export function checkOffset(src: Loop, off: Loop, d: number): string[] {
     for (let k = 0; k < n; k++) dense.push({ x: a.x + ((b.x - a.x) * k) / n, y: a.y + ((b.y - a.y) * k) / n })
   }
   let lo = Infinity, hi = 0
+  const boxes = src.map((s) => s.kind === 'line'
+    ? [Math.min(s.a.x, s.b.x), Math.min(s.a.y, s.b.y), Math.max(s.a.x, s.b.x), Math.max(s.a.y, s.b.y)]
+    : [s.c.x - s.r, s.c.y - s.r, s.c.x + s.r, s.c.y + s.r])
   for (const p of dense) {
-    const dd = Math.min(...src.map((s) => ptSeg(p, s)))
+    let dd = Infinity
+    for (let k = 0; k < src.length; k++) {
+      const b = boxes[k]
+      if (Math.hypot(Math.max(0, b[0] - p.x, p.x - b[2]), Math.max(0, b[1] - p.y, p.y - b[3])) >= dd) continue
+      dd = Math.min(dd, ptSeg(p, src[k]))
+    }
     lo = Math.min(lo, dd); hi = Math.max(hi, dd)
   }
   if (lo < d - 6e-4) bad.push(`comes within ${lo.toFixed(5)} of the source (offset ${d})`)
@@ -63,6 +71,21 @@ export function checkOffset(src: Loop, off: Loop, d: number): string[] {
     }
   }
   if (crossings) bad.push(`self-intersects (${crossings})`)
+  // the path enters everything except the normal remnant of a concave corner (no bridged slots)
+  const zones = exemptions([reverse(src)], d)
+  let worstSkip = 0
+  const sp = polyOf(src), sdense: V[] = []
+  for (let i = 0; i < sp.length; i++) {
+    const a = sp[i], b = sp[(i + 1) % sp.length]
+    const k = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.005))
+    for (let j = 0; j < k; j++) sdense.push({ x: a.x + ((b.x - a.x) * j) / k, y: a.y + ((b.y - a.y) * j) / k })
+  }
+  for (const p of sdense) {
+    let dd = Infinity
+    for (const s of off) dd = Math.min(dd, ptSeg(p, s))
+    if (dd > d + 0.002 && !zones.some((z) => Math.hypot(p.x - z.c.x, p.y - z.c.y) <= z.R)) worstSkip = Math.max(worstSkip, dd - d)
+  }
+  if (worstSkip > 0) bad.push(`bridges part of the source (skips it by ${worstSkip.toFixed(4)})`)
   const a0 = signedArea(polyOf(src)), a1 = signedArea(pts)
   if (Math.sign(a0) !== Math.sign(a1) || a1 <= a0) bad.push(`signed area did not grow (${a0.toFixed(5)} -> ${a1.toFixed(5)})`)
   return bad

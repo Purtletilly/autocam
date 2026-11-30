@@ -111,12 +111,30 @@ export function interiorPoint(p: V[]): V {
   return v((xs[0] + xs[1]) / 2, y)
 }
 
+/**
+ * Exact bounding box: segment endpoints plus, for every arc, each of the 0/90/180/270 degree extremes that lies
+ * inside its sweep (CW, CCW and full circles).
+ */
 export function loopBBox(loop: Loop) {
-  const pts = sampleLoop(loop, 0.002)
   let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity
-  for (const p of pts) {
-    minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x)
-    miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y)
+  const put = (x: number, y: number) => {
+    if (x < minx) minx = x
+    if (x > maxx) maxx = x
+    if (y < miny) miny = y
+    if (y > maxy) maxy = y
+  }
+  for (const s of loop) {
+    put(s.a.x, s.a.y)
+    put(s.b.x, s.b.y)
+    if (s.kind !== 'arc') continue
+    const sweep = arcSweep(s)
+    const a0 = Math.atan2(s.a.y - s.c.y, s.a.x - s.c.x)
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2
+      // angular distance from the start to this extreme, in the direction of travel
+      const rel = s.ccw ? mod(ang - a0) : mod(a0 - ang)
+      if (rel <= sweep) put(s.c.x + s.r * [1, 0, -1, 0][k], s.c.y + s.r * [0, 1, 0, -1][k])
+    }
   }
   return { minx, miny, maxx, maxy }
 }

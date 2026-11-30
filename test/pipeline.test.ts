@@ -7,6 +7,7 @@ import { paramsFor, tools, materials } from '../src/cam/library'
 import { offsetRight } from '../src/cam/offset'
 import { postOpenSBP } from '../src/post/opensbp'
 import { dist, endTangent, sampleLoop, polyArea } from '../src/geom'
+import { checkOffset } from './offset/validate'
 
 const text = readFileSync('public/samples/l-plate.step', 'utf8')
 const model = parseStep(text)
@@ -61,9 +62,13 @@ describe('offset', () => {
     expect(per(o) - per(loop)).toBeCloseTo(2 * Math.PI * 0.0625, 2)
     expect(polyArea(sampleLoop(o, 0.0002))).toBeGreaterThan(polyArea(sampleLoop(loop, 0.0002)))
   })
-  it('1/4" tool exactly fills the R1/8 inside corner, 3/8" cannot', () => {
+  it('1/4" tool exactly fills the R1/8 inside corner; with 3/8" the fillet vanishes from the offset (M-9)', () => {
     expect(offsetRight(loop, 0.125).error).toBeUndefined()
-    expect(offsetRight(loop, 0.1875).error).toMatch(/too small/)
+    // M-9 (docs/REBUILD.md): an inside fillet smaller than the tool radius leaves the normal corner remnant; it
+    // must not refuse the whole outline.
+    const o = offsetRight(loop, 0.1875)
+    expect(o.error).toBeUndefined()
+    expect(checkOffset(loop, o.loop!, 0.1875)).toEqual([])
   })
 })
 
