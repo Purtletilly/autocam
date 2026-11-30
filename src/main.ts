@@ -30,7 +30,14 @@ const state = {
   hover: new Set<string>(),
   prog: null as Program | null,
   code: '',
+  /**
+   * Owner override ("I accept the risk"): valid only for exactly this posted program (`code`); any change resets
+   * it. `accepted` lists every error that was blocking when it was typed; the saved file lists them all.
+   */
+  override: null as { code: string; accepted: string[] } | null,
 }
+
+const OVERRIDE_PHRASE = 'I accept the risk'
 
 // ---- playback ----
 const pb = { tl: null as Timeline | null, t: 0, playing: false, last: 0, raf: 0 }
@@ -65,17 +72,19 @@ function resetParams() { state.params = paramsFor(tool(), material()); syncInput
 toolSel.onchange = () => { state.toolId = toolSel.value; resetParams(); recompute() }
 matSel.onchange = () => { state.materialId = matSel.value; resetParams(); recompute() }
 $('resetParams').onclick = () => { resetParams(); recompute() }
+// Every typed value goes to the generator, which validates it: an out-of-range or empty field is shown as an
+// error and blocks the file (it is never silently ignored or clamped).
 for (const k of numInputs) {
   $<HTMLInputElement>(k).oninput = (e) => {
-    const n = parseFloat((e.target as HTMLInputElement).value)
-    if (n > 0) { state.params[k] = n; recompute(k) }
+    state.params[k] = parseFloat((e.target as HTMLInputElement).value)
+    recompute(k)
   }
 }
 for (const k of setInputs) {
   $<HTMLInputElement>(k).oninput = (e) => {
-    const raw = (e.target as HTMLInputElement).value
-    const n = raw === '' && (k === 'workX' || k === 'workY') ? 0 : parseFloat(raw) // empty work area = no check
-    if (n >= 0) { state.settings[k] = n; recompute() }
+    const raw = (e.target as HTMLInputElement).value.trim()
+    state.settings[k] = raw === '' && (k === 'workX' || k === 'workY') ? 0 : parseFloat(raw) // empty work area = no check
+    recompute()
   }
 }
 $<HTMLSelectElement>('direction').onchange = (e) => { state.settings.direction = (e.target as HTMLSelectElement).value as Settings['direction']; recompute() }
@@ -110,8 +119,9 @@ async function loadText(name: string, text: string) {
     state.det = null
     state.prog = null
     state.code = ''
+    resetOverride()
     startCheck()
-    $('warnings').innerHTML = `<li>Could not read ${name}: ${(err as Error).message}</li>`
+    $('warnings').innerHTML = `<li class="err">Could not read ${esc(name)}: ${esc((err as Error).message)}</li>`
   }
 }
 $<HTMLInputElement>('file').onchange = async (e) => {
@@ -142,16 +152,51 @@ function runFor(toolId: string): Program | null {
 function recompute(edited?: string, refit = false) {
   const det = state.det
   // Keep plunge tied to feed (25 %) until the user edits plunge directly.
-  if (edited === 'feedXY') { state.params.feedPlunge = state.params.feedXY * 0.25; $<HTMLInputElement>('feedPlunge').value = String(+state.params.feedPlunge.toFixed(4)) }
+  if (edited === 'feedXY' && Number.isFinite(state.params.feedXY)) { state.params.feedPlunge = state.params.feedXY * 0.25; $<HTMLInputElement>('feedPlunge').value = String(+state.params.feedPlunge.toFixed(4)) }
   state.prog = det ? generate(det, tool().diameter, state.params, state.settings, state.enabled) : null
   pb.playing = false
   cancelAnimationFrame(pb.raf)
-  pb.tl = state.prog ? buildTimeline(state.prog) : null
+  pb.tl = state.prog?.ops.length ? buildTimeline(state.prog) : null
   pb.t = 0
-  const meta = { part: state.fileName.replace(/\.(step|stp)$/i, ''), tool: tool().name, material: material().name, toolNumber: tool().toolNumber }
-  state.code = state.prog ? postOpenSBP(state.prog, meta) : ''
+  state.code = state.prog ? postOpenSBP(state.prog, postMeta()) : ''
+  resetOverride() // any change (even back to the same program) needs a new override
   startCheck()
   render(refit)
+}
+
+function postMeta() {
+  return { part: state.fileName.replace(/\.(step|stp)$/i, ''), tool: tool().name, material: material().name, toolNumber: tool().toolNumber }
+}
+
+// ---- blocking errors and the owner override ----
+/** Importer and generator errors: they block Save/Copy on their own (the verifier's errors block too). */
+function ownErrors(): string[] {
+  return [...(state.det?.errors ?? []), ...(state.prog?.errors ?? [])]
+}
+/** Every error blocking the current program, as listed in an overridden file. */
+function blockingErrors(): string[] {
+  const v = gate.code === state.code ? (gate.result?.errors ?? []).map((e) => `Safety check ${e.code}: ${e.message}`) : []
+  return [...new Set([...ownErrors(), ...v])]
+}
+/** The check has finished (passed or failed, not crashed) for exactly the current text. */
+const checkDone = () => !!state.code && gate.code === state.code && (gate.status === 'ok' || gate.status === 'failed')
+/** An override can be typed: there is motion to save, the check finished, and something blocks it. */
+const overrideOffered = () => !!state.prog?.ops.length && checkDone() && blockingErrors().length > 0
+const overrideActive = () => !!state.override && state.override.code === state.code && checkDone()
+
+function resetOverride() {
+  state.override = null
+  const inp = document.getElementById('overrideInput') as HTMLInputElement | null
+  if (inp) inp.value = ''
+}
+
+/** The text Save/Copy hand out: the checked file, or with an active override the same motion plus the accepted errors. */
+function exportText(): string | null {
+  if (!canExport() || !state.prog) return null
+  if (!overrideActive()) return state.code
+  const text = postOpenSBP(state.prog, postMeta(), state.override!.accepted)
+  const moves = (t: string) => t.split('\n').filter((l) => !l.startsWith("'")).join('\n')
+  return moves(text) === moves(state.code) ? text : null // the override may only add comment lines
 }
 
 // ---- safety check (independent verifier) ----
@@ -165,7 +210,11 @@ const gate = {
   timer: 0,
   abort: null as AbortController | null,
 }
-const canExport = () => gate.status === 'ok' && !!state.code && gate.code === state.code
+const canExport = () => {
+  if (!state.code || !state.prog?.ops.length || !checkDone()) return false
+  if (gate.status === 'ok' && !ownErrors().length) return true
+  return overrideActive()
+}
 
 function verifyOptions(): VerifyOptions {
   const disabled = (state.raw?.features ?? []).filter((f) => !state.enabled.has(f.id))
@@ -223,12 +272,33 @@ function renderCheck() {
       : gate.status === 'checking' ? 'Checking...'
         : gate.status === 'crashed' ? `The safety check crashed, so export is blocked: ${gate.crash}`
           : gate.status === 'ok' ? `Passed: the posted file was re-read and simulated (${r!.stats.cell} in grid, ${(r!.stats.ms / 1000).toFixed(1)} s)${r!.warnings.length ? `, ${n(r!.warnings.length, 'note')}` : ''}.`
-            : `Failed: ${n(r!.errors.length, 'error')}. Save and Copy are blocked.`
+            : `Failed: ${n(r!.errors.length, 'error')}. ${overrideActive() ? 'Overridden by the owner for this exact program.' : 'Save and Copy are blocked.'}`
   const items = r ? [...r.errors.map((e) => ({ e, cls: 'err' })), ...r.warnings.map((e) => ({ e, cls: 'note' }))] : []
   list.innerHTML = items.map(({ e, cls }) => `<li class="${cls}"><b>${e.code}</b> ${esc(e.message)}</li>`).join('')
+  renderOverride()
+}
+
+function renderOverride() {
+  const box = $('override'), inp = $<HTMLInputElement>('overrideInput'), st = $('overrideStatus')
+  const offered = overrideOffered()
+  box.hidden = !offered && !state.override
+  inp.disabled = !offered
+  if (state.override && !overrideActive()) state.override = null
+  const n = blockingErrors().length
+  st.className = overrideActive() ? 'hint overridden' : 'hint'
+  st.textContent = overrideActive()
+    ? `Overridden: Save and Copy are unlocked for this exact program only. The file lists all ${n} accepted error${n === 1 ? '' : 's'} at the top. Cuts the generator refused stay out of the file.`
+    : offered ? `${n} error${n === 1 ? '' : 's'} block${n === 1 ? 's' : ''} this file. Any change resets the override.` : ''
   const ok = canExport()
   ;($('export') as HTMLButtonElement).disabled = !ok
   ;($('copy') as HTMLButtonElement).disabled = !ok
+  $('exportBlocked').textContent = ok ? '' : !state.prog ? '' : !state.prog.ops.length ? 'Nothing can be cut: see Errors and warnings.' : !checkDone() ? (gate.status === 'crashed' ? 'The safety check crashed: export is blocked.' : 'Waiting for the safety check.') : 'Blocked by the errors listed under Errors and warnings.'
+}
+
+$<HTMLInputElement>('overrideInput').oninput = (e) => {
+  const typed = (e.target as HTMLInputElement).value.trim()
+  state.override = typed === OVERRIDE_PHRASE && overrideOffered() ? { code: state.code, accepted: blockingErrors() } : null
+  renderCheck()
 }
 
 function render(refit = false) {
@@ -239,8 +309,10 @@ function render(refit = false) {
   // Tool menu with fit hints.
   toolSel.innerHTML = tools.map((t) => {
     const p = runFor(t.id)
+    const blocked = p ? p.errors.length + (det?.errors?.length ?? 0) : 0
     const bad = p ? p.warnings.length : 0
-    return `<option value="${t.id}">${t.name} ${t.flutes}-flute ${t.type}${p ? (bad ? ` – ${bad} warning${bad > 1 ? 's' : ''}` : ' – fits') : ''}</option>`
+    const hint = !p ? '' : blocked ? ' – blocked' : bad ? ` – ${bad} warning${bad > 1 ? 's' : ''}` : ' – fits'
+    return `<option value="${t.id}">${t.name} ${t.flutes}-flute ${t.type}${hint}</option>`
   }).join('')
   toolSel.value = state.toolId
 
@@ -289,15 +361,18 @@ function render(refit = false) {
     ul.appendChild(li)
   }
 
+  const errs = ownErrors()
   const warns = [...(det?.warnings ?? []), ...(prog?.warnings ?? [])]
-  $('warnings').innerHTML = warns.length ? warns.map((w) => `<li>${w}</li>`).join('') : '<li class="ok">None</li>'
+  $('warnings').innerHTML = errs.length || warns.length
+    ? [...errs.map((w) => `<li class="err">${esc(w)}</li>`), ...warns.map((w) => `<li>${esc(w)}</li>`)].join('')
+    : '<li class="ok">None</li>'
+  $('errCount').textContent = errs.length ? `${errs.length} error${errs.length === 1 ? '' : 's'}` : ''
 
   $('stats').textContent = prog
     ? `${prog.ops.length} operation${prog.ops.length === 1 ? '' : 's'} · ${prog.passes} pass${prog.passes > 1 ? 'es' : ''} · est. ${prog.minutes < 1 ? Math.round(prog.minutes * 60) + ' s' : prog.minutes.toFixed(1) + ' min'} cutting`
     : ''
   $('code').textContent = state.code
-  ;($('export') as HTMLButtonElement).disabled = !canExport()
-  ;($('copy') as HTMLButtonElement).disabled = !canExport()
+  renderOverride()
   $('exportHint').textContent = 'Follows your ShopBot post (OpenSBP, SB3 v3.6+). Air-cut once before cutting material.'
   pbUI()
   viewer.set(det, prog, viewOpts(), refit)
@@ -407,10 +482,11 @@ async function saveFile(name: string, text: string) {
   say(`Downloaded ${name}`)
 }
 
-$('export').onclick = () => { if (canExport()) void saveFile(fileName(), state.code) }
+$('export').onclick = () => { const t = exportText(); if (t) void saveFile(fileName(), t) }
 $('copy').onclick = async () => {
-  if (!canExport()) return
-  try { await navigator.clipboard.writeText(state.code); say('Code copied. Paste it into a text file and save it as .sbp.') } catch {
+  const t = exportText()
+  if (!t) return
+  try { await navigator.clipboard.writeText(t); say('Code copied. Paste it into a text file and save it as .sbp.') } catch {
     // Clipboard refused: show the code selected so the viewer can copy it by hand.
     ;($('codeWrap') as HTMLDetailsElement).open = true
     const r = document.createRange(); r.selectNodeContents($('code'))

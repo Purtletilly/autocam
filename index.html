@@ -65,6 +65,7 @@
           <button id="copy" type="button" class="btn">Copy code</button>
           <button id="export" type="button" class="btn primary">Save .sbp</button>
         </div>
+        <p id="exportBlocked" class="hint blockedNote"></p>
         <p id="exportStatus" class="hint" role="status" aria-live="polite"></p>
         <p id="exportHint" class="hint"></p>
       </section>
@@ -103,6 +104,15 @@
         <ul id="checkList" class="checkList"></ul>
         <p class="hint">An independent checker re-reads the posted file and simulates it against the STEP. Save and Copy unlock only when it passes.</p>
       </section>
+      <section id="problems">
+        <h2>Errors and warnings <span id="errCount" class="errCount"></span></h2>
+        <ul id="warnings" class="warn"></ul>
+        <div id="override" class="override" hidden>
+          <label for="overrideInput">Override: type <b>I accept the risk</b> to unlock Save and Copy for this exact program</label>
+          <input id="overrideInput" type="text" autocomplete="off" spellcheck="false" placeholder="I accept the risk" />
+          <p id="overrideStatus" class="hint" role="status" aria-live="polite"></p>
+        </div>
+      </section>
       <section>
         <h2>Datum &amp; orientation</h2>
         <div class="datumRow">
@@ -128,10 +138,6 @@
       <section>
         <h2>Detected features</h2>
         <ul id="features"></ul>
-      </section>
-      <section>
-        <h2>Warnings</h2>
-        <ul id="warnings" class="warn"></ul>
       </section>
     </aside>
   </main>
