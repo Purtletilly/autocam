@@ -92,3 +92,15 @@ ul { list-style: none; margin: 0; padding: 0; }
 #play select { width: auto; }
 #pbReadout { flex: 1 1 100%; font-variant-numeric: tabular-nums; font-size: 12px; min-height: 1.3em; }
 @media (min-width: 960px) { #pbReadout { flex: 0 1 auto; } }
+
+/* Safety check (export gate) */
+.check { font-size: 13px; margin: 0 0 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); }
+.check.checking, .check.idle { color: var(--muted); }
+.check.ok { border-color: var(--accent); color: var(--text); }
+.check.failed, .check.crashed { border-color: var(--err); color: var(--err); font-weight: 600; }
+.checkList { max-height: 260px; overflow-y: auto; }
+.checkList li { font-size: 12px; padding: 3px 0; overflow-wrap: anywhere; }
+.checkList li.err { color: var(--err); }
+.checkList li.note { color: var(--muted); }
+.checkList li b { font-weight: 600; margin-right: 4px; }
+button:disabled, .btn:disabled { opacity: .45; cursor: not-allowed; filter: none; }
