@@ -81,6 +81,18 @@ describe('non-2.5D faces are refused by name', () => {
     w.part('P', [w.solid(base(), { wallSurf: { loop: 0, seg: 1, text: `SURFACE_OF_LINEAR_EXTRUSION('',${ln},${v})` } })], w.context('inch'))
     refuse(w.text(), /wall tilted .* degrees from vertical/)
   })
+  it('a wall whose vertices are not on its plane (inconsistent geometry)', () => {
+    const w = new StepWriter()
+    const ax = w.ax([4.01, 0, 0], [1, 0, 0], [0, 1, 0])
+    w.part('P', [w.solid(base(), { wallSurf: { loop: 0, seg: 1, text: `PLANE('',${ax})` } })], w.context('inch'))
+    refuse(w.text(), /face #\d+: a vertex lies 1\.00e-2 in off its surface #\d+/)
+  })
+  it('a hole wall whose cylinder radius disagrees with its edges', () => {
+    const w = new StepWriter()
+    const ax = w.ax([1, 1, 0])
+    w.part('P', [w.solid(base(), { wallSurf: { loop: 1, seg: 0, text: `CYLINDRICAL_SURFACE('',${ax},0.3)` } })], w.context('inch'))
+    refuse(w.text(), /off its surface/)
+  })
   it('a vertical B-spline wall is accepted', () => {
     const w = new StepWriter()
     const net = `((${w.pt(4, 0, 0)},${w.pt(4, 0, 0.5)}),(${w.pt(4, 3, 0)},${w.pt(4, 3, 0.5)}))`

@@ -503,7 +503,7 @@ function shellFaces(E: Ents, msb: number): FaceRef[] {
 
 type Surf =
   | { k: 'plane'; n: P3; p: P3 }
-  | { k: 'axis'; d: P3 } // vertical-wall candidates: cylinder axis, extrusion direction, ruling of a spline surface
+  | { k: 'axis'; d: P3; cyl?: { p: P3; r: number } } // vertical-wall candidates: cylinder axis, extrusion direction, spline ruling
   | { k: 'bad'; why: string }
 
 interface FaceInfo { id: number; surf: Surf; surfId: number; sense: 1 | -1; bounds: number[] }
@@ -529,7 +529,8 @@ function surface(E: Ents, sid: number, m: Mat, unit: number, depth: number): Sur
   }
   if (p0.name === 'CYLINDRICAL_SURFACE') {
     const pl = compose(m, placementMat(E, ref(p0.args[1], `CYLINDRICAL_SURFACE #${sid}`), unit, sid))
-    return { k: 'axis', d: [pl.r[2], pl.r[5], pl.r[8]] }
+    const r = num(p0.args[2], `CYLINDRICAL_SURFACE #${sid}`) * unit
+    return { k: 'axis', d: [pl.r[2], pl.r[5], pl.r[8]], cyl: { p: pl.t, r } }
   }
   if (p0.name === 'SURFACE_OF_LINEAR_EXTRUSION') {
     const vec = E.part(ref(p0.args[2], `SURFACE_OF_LINEAR_EXTRUSION #${sid}`), 'VECTOR', sid)
@@ -586,9 +587,10 @@ const parallel = (a: P3, b: P3) => len3(cross3(a, b)) < ANGLE_TOL
 const perpendicular = (a: P3, b: P3) => Math.abs(dot3(a, b)) < ANGLE_TOL
 
 /** Is the set of faces 2.5D along direction d, and does any face look down from above the bottom? */
-function fitsDirection(faces: FaceInfo[][], d: P3): { ok: boolean; underside: boolean } {
-  let ok = true, underside = false
+function fitsDirection(faces: FaceInfo[][], d: P3): { ok: boolean; underside: boolean; span: number } {
+  let ok = true, underside = false, span = 0
   for (const fs of faces) {
+    let lo = Infinity, hi = -Infinity
     let bottom = Infinity
     const downs: number[] = []
     for (const f of fs) {
@@ -597,12 +599,15 @@ function fitsDirection(faces: FaceInfo[][], d: P3): { ok: boolean; underside: bo
       if (s.k === 'axis') { if (!parallel(s.d, d)) ok = false; continue }
       const n: P3 = [s.n[0] * f.sense, s.n[1] * f.sense, s.n[2] * f.sense]
       if (parallel(n, d)) {
-        if (dot3(n, d) < 0) { const lv = dot3(s.p, d); downs.push(lv); bottom = Math.min(bottom, lv) }
+        const lv = dot3(s.p, d)
+        lo = Math.min(lo, lv); hi = Math.max(hi, lv)
+        if (dot3(n, d) < 0) { downs.push(lv); bottom = Math.min(bottom, lv) }
       } else if (!perpendicular(n, d)) ok = false
     }
     if (downs.some((lv) => lv > bottom + PLANE_TOL)) underside = true
+    if (hi > lo) span = Math.max(span, hi - lo)
   }
-  return { ok, underside }
+  return { ok, underside, span }
 }
 
 // =====================================================================================================
@@ -908,6 +913,16 @@ function readSolid(E: Ents, inst: Instance, m: Mat, name: string, label: string)
         errors.push(`face #${info.id} is a sloped plane (PLANE #${info.surfId}, ${ang.toFixed(3)} degrees from flat); only flat faces parallel to the sheet and vertical walls can be cut`)
       }
     }
+    // vertices of plane and cylinder faces must lie on their surface (a "vertical" wall really is vertical)
+    if (!horizontal && (s.k === 'plane' || (s.k === 'axis' && s.cyl))) {
+      try {
+        const off = surfaceOffset(E, R, info, s)
+        if (off > ON_CURVE) errors.push(`face #${info.id}: a vertex lies ${off.toExponential(2)} in off its surface #${info.surfId} (the geometry is inconsistent)`)
+      } catch (e) {
+        if (!(e instanceof Refusal)) throw e
+        errors.push(e.message)
+      }
+    }
     // loops: record edge use for every face; build exact geometry for flat faces
     const loops: Loop[] = []
     let outerIdx = -1
@@ -1021,6 +1036,29 @@ function readSolid(E: Ents, inst: Instance, m: Mat, name: string, label: string)
     solid: { name, faces, otherFaces: 0, id: inst.solid, mirrored: mirrored || undefined },
     errors, thickness, zBot, bottoms, label,
   }
+}
+
+/** Largest distance of the face's vertices from its plane or cylinder. */
+function surfaceOffset(E: Ents, R: SolidReader, info: FaceInfo, s: Surf): number {
+  let worst = 0
+  for (const bid of info.bounds) {
+    const bound = E.parts(bid, info.id).find((q) => q.name === 'FACE_OUTER_BOUND' || q.name === 'FACE_BOUND')
+    if (!bound) continue
+    const el = E.parts(ref(bound.args[1], `face bound #${bid}`), bid).find((q) => q.name === 'EDGE_LOOP')
+    if (!el) continue
+    for (const oeId of refs(el.args[1], 'EDGE_LOOP')) {
+      const oe = E.part(oeId, 'ORIENTED_EDGE')
+      const ec = E.part(ref(oe.args[3], `ORIENTED_EDGE #${oeId}`), 'EDGE_CURVE', oeId)
+      for (const vi of [ec.args[1], ec.args[2]]) {
+        const p = R.vertex(ref(vi, 'EDGE_CURVE'), oeId)
+        let d = 0
+        if (s.k === 'plane') d = Math.abs(dot3(sub3(p, s.p), s.n))
+        else if (s.k === 'axis' && s.cyl) d = Math.abs(len3(cross3(sub3(p, s.cyl.p), s.d)) - s.cyl.r)
+        worst = Math.max(worst, d)
+      }
+    }
+  }
+  return worst
 }
 
 function checkFace(fid: number, nz: 1 | -1, loops: Loop[], outerIdx: number): string[] {
@@ -1148,7 +1186,10 @@ export function parseStep(text: string): ParsedStep {
     if (!(fz.ok && !fz.underside)) {
       const cands: [string, P3][] = [['+X', [1, 0, 0]], ['-X', [-1, 0, 0]], ['+Y', [0, 1, 0]], ['-Y', [0, -1, 0]]]
       const fits = cands.map(([k, d]) => ({ k, f: fitsDirection(infos, d) }))
-      const pick = fits.find((c) => c.f.ok && !c.f.underside) ?? (!fz.ok ? fits.find((c) => c.f.ok) : undefined)
+      // A file that is already 2.5D along Z is turned only when that is clearly a sheet standing on edge:
+      // the new thickness is smaller than the old one. It is never flipped over.
+      const better = (c: { f: { span: number } }) => !fz.ok || (fz.span > 0 && c.f.span < fz.span - PLANE_TOL)
+      const pick = fits.find((c) => c.f.ok && !c.f.underside && better(c)) ?? (!fz.ok ? fits.find((c) => c.f.ok) : undefined)
       if (pick) {
         turn = QUARTER_TO_Z[pick.k]
         warnings.push(`The sheet stands on edge in the file (its thickness runs along ${pick.k[1]}); it was turned an exact quarter turn so the ${pick.k} side faces up.`)

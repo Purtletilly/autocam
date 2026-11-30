@@ -4,7 +4,7 @@ import { detectFeatures } from '../../src/cam/features'
 import { Arc } from '../../src/geom'
 import { loopArea } from '../../src/step/loops'
 import { parseStep } from '../../src/step/parser'
-import { circle, multi, plate, rect, single, SolidSpec, StepWriter, UnitSpec } from './fixture'
+import { circle, multi, plate, polygon, rect, single, SolidSpec, StepWriter, UnitSpec } from './fixture'
 import { bboxOf, bottomFace, ok, refuse, topFace } from './helpers'
 
 const part = (x0 = 0, y0 = 0, k = 1, name = 'Part') =>
@@ -253,6 +253,19 @@ describe('sheet orientation', () => {
     const m = ok(withXf(plate({ outline: rect(0, 0, 4, 2), t: 0.5 }), [1, 0, 0, 0, 0, 1, 0, -1, 0]))
     expect(m.warnings).toEqual([])
     expect(detectFeatures(m).parts[0].thickness).toBeCloseTo(2, 12)
+  })
+  it('a sheet on edge with only square pockets (valid along Z apart from the pockets) is turned flat', () => {
+    const sq = plate({ outline: rect(0, 0, 4, 2), pockets: [{ loop: rect(1, 0.5, 3, 1.5), depth: 0.2 }], t: 0.5 })
+    const m = ok(withXf(sq, [1, 0, 0, 0, 0, 1, 0, -1, 0]))
+    const det = detectFeatures(m)
+    expect(det.parts[0].thickness).toBeCloseTo(0.5, 12)
+    expect(det.features.filter((f) => f.kind === 'pocket')).toHaveLength(1)
+  })
+  it('an upside-down block with a notch underneath is refused, not rolled onto its side', () => {
+    // cross-section drawn in XY, extruded 6 in, then stood so the notch opens downwards and runs along Y
+    const notch = plate({ outline: polygon([[0, 0], [0.5, 0], [0.5, 0.4], [1.5, 0.4], [1.5, 0], [2, 0], [2, 1], [0, 1]]), t: 6 })
+    const m = refuse(withXf(notch, [1, 0, 0, 0, 0, -1, 0, 1, 0]), /underside pocket or undercut/)
+    expect(m.warnings.some((w) => /stands on edge/.test(w))).toBe(false)
   })
   it('an inside-out solid is refused', () => {
     refuse(single(pocketed, 'inch', { invertShell: true }), /inside out/)
