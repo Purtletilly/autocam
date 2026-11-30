@@ -129,6 +129,8 @@ export class DirectionJudge {
   private nCells = 0
   judged = 0
   wrong = 0
+  /** Diagnostics: called for every chunk with its evidence. */
+  trace?: (c: { line: number; len: number; matL: number; matR: number; wallL: number; wallR: number; side: number }) => void
 
   constructor(private p: Program, private sim: StockSim, private target: Target, private ctx: CheckContext, private issues: Issues) {}
 
@@ -253,14 +255,18 @@ export class DirectionJudge {
     for (const c of chunks) {
       if (c.len < 4 * cs) continue
       let side = 0
-      // one side decides when the other has less than a third of it (a few cells of rounding or the
-      // overlap at a lap's closing point are not "material on both sides")
-      if (c.matL >= M && 3 * c.matR <= c.matL) side = 1
-      else if (c.matR >= M && 3 * c.matL <= c.matR) side = -1
-      else if (c.matL >= M || c.matR >= M) {
+      // Material on one side only decides; on both sides (>= 3 cells each) it is a slot. A side with only a few
+      // cells compared with what the band beside the path holds (the overlap where a lap closes on itself) is
+      // grazing, not a cut on that side.
+      const capacity = (c.len / cs) * ((hi - lo) / cs)
+      const need = Math.max(M, 0.25 * capacity)
+      if (c.matL >= need && c.matR < M) side = 1
+      else if (c.matR >= need && c.matL < M) side = -1
+      else if (c.matL >= M && c.matR >= M) {
         if (c.wallL >= M && c.wallR < M) side = 1
         else if (c.wallR >= M && c.wallL < M) side = -1
       }
+      this.trace?.({ line: c.first.line, len: c.len, matL: c.matL, matR: c.matR, wallL: c.wallL, wallR: c.wallR, side })
       if (!side) continue
       this.judged++
       const climb = side === -1
