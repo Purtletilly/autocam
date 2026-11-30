@@ -4,7 +4,8 @@ import { CutParams, materials, paramsFor, tools } from './cam/library'
 import { defaultSettings, generate, Program, Settings } from './cam/toolpath'
 import { buildTimeline, stateAt, Timeline } from './cam/timeline'
 import { postOpenSBP } from './post/opensbp'
-import { parseStep } from './step/parser'
+import { parseStep, StepModel } from './step/parser'
+import { verifyPostedAsync, VerifyOptions, VerifyResult } from './verify'
 import lplateStep from '../public/samples/l-plate.step?raw'
 import counterboreStep from '../public/samples/counterbore-plate.step?raw'
 import nestedStep from '../public/samples/nested-sheet.step?raw'
@@ -15,6 +16,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const state = {
   fileName: '',
   raw: null as Detection | null,
+  /** parseStep output: the only thing the verifier shares with the generator. */
+  model: null as StepModel | null,
   det: null as Detection | null,
   corner: 'bl' as Corner,
   turns: 0, // quarter turns counter-clockwise
@@ -95,8 +98,10 @@ $('rotCW').onclick = () => { state.turns = (state.turns + 3) % 4; applyPlacement
 // ---- loading ----
 async function loadText(name: string, text: string) {
   try {
-    const raw = detectFeatures(parseStep(text))
+    const model = parseStep(text)
+    const raw = detectFeatures(model)
     state.fileName = name
+    state.model = model
     state.raw = raw
     state.enabled = new Set(raw.features.filter((f) => f.enabled).map((f) => f.id))
     applyPlacement()
@@ -104,6 +109,8 @@ async function loadText(name: string, text: string) {
   } catch (err) {
     state.det = null
     state.prog = null
+    state.code = ''
+    startCheck()
     $('warnings').innerHTML = `<li>Could not read ${name}: ${(err as Error).message}</li>`
   }
 }
@@ -143,7 +150,85 @@ function recompute(edited?: string, refit = false) {
   pb.t = 0
   const meta = { part: state.fileName.replace(/\.(step|stp)$/i, ''), tool: tool().name, material: material().name, toolNumber: tool().toolNumber }
   state.code = state.prog ? postOpenSBP(state.prog, meta) : ''
+  startCheck()
   render(refit)
+}
+
+// ---- safety check (independent verifier) ----
+// Save and Copy stay disabled until the verifier has checked exactly the text that would be exported and found
+// no errors. Any change starts a new check (300 ms after the last change); a crash of the check blocks export.
+const gate = {
+  status: 'idle' as 'idle' | 'checking' | 'ok' | 'failed' | 'crashed',
+  code: '',
+  result: null as VerifyResult | null,
+  crash: '',
+  timer: 0,
+  abort: null as AbortController | null,
+}
+const canExport = () => gate.status === 'ok' && !!state.code && gate.code === state.code
+
+function verifyOptions(): VerifyOptions {
+  const disabled = (state.raw?.features ?? []).filter((f) => !state.enabled.has(f.id))
+  return {
+    turns: state.turns, corner: state.corner, toolDiameter: tool().diameter,
+    thickness: state.prog?.thickness ?? 0, overcut: state.settings.overcut,
+    climb: state.settings.direction === 'climb',
+    feeds: { xy: state.params.feedXY, plunge: state.params.feedPlunge },
+    clearHeight: state.settings.clearHeight, toolNumber: tool().toolNumber,
+    workArea: state.settings.workX || state.settings.workY ? { x: state.settings.workX, y: state.settings.workY } : undefined,
+    excluded: {
+      loops: disabled.filter((f) => f.kind !== 'profile').map((f) => f.loop),
+      outlines: disabled.filter((f) => f.kind === 'profile').map((f) => f.part),
+    },
+  }
+}
+
+function startCheck() {
+  clearTimeout(gate.timer)
+  gate.abort?.abort()
+  gate.abort = null
+  gate.result = null
+  gate.crash = ''
+  gate.code = state.code
+  if (!state.code || !state.model || !state.prog?.ops.length) { gate.status = 'idle'; renderCheck(); return }
+  gate.status = 'checking'
+  renderCheck()
+  const code = state.code, model = state.model, opts = verifyOptions()
+  gate.timer = window.setTimeout(async () => {
+    const ac = new AbortController()
+    gate.abort = ac
+    try {
+      const r = await verifyPostedAsync(code, model, opts, ac.signal)
+      if (ac.signal.aborted || gate.code !== code) return
+      gate.result = r
+      gate.status = r.ok ? 'ok' : 'failed'
+    } catch (e) {
+      if (ac.signal.aborted || gate.code !== code) return
+      gate.status = 'crashed'
+      gate.crash = (e as Error)?.message ?? String(e)
+    }
+    renderCheck()
+  }, 300)
+}
+
+const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
+
+function renderCheck() {
+  const box = $('check'), list = $('checkList')
+  box.className = `check ${gate.status}`
+  const r = gate.result
+  const n = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`
+  box.textContent =
+    gate.status === 'idle' ? 'Nothing to check yet.'
+      : gate.status === 'checking' ? 'Checking...'
+        : gate.status === 'crashed' ? `The safety check crashed, so export is blocked: ${gate.crash}`
+          : gate.status === 'ok' ? `Passed: the posted file was re-read and simulated (${r!.stats.cell} in grid, ${(r!.stats.ms / 1000).toFixed(1)} s)${r!.warnings.length ? `, ${n(r!.warnings.length, 'note')}` : ''}.`
+            : `Failed: ${n(r!.errors.length, 'error')}. Save and Copy are blocked.`
+  const items = r ? [...r.errors.map((e) => ({ e, cls: 'err' })), ...r.warnings.map((e) => ({ e, cls: 'note' }))] : []
+  list.innerHTML = items.map(({ e, cls }) => `<li class="${cls}"><b>${e.code}</b> ${esc(e.message)}</li>`).join('')
+  const ok = canExport()
+  ;($('export') as HTMLButtonElement).disabled = !ok
+  ;($('copy') as HTMLButtonElement).disabled = !ok
 }
 
 function render(refit = false) {
@@ -211,8 +296,8 @@ function render(refit = false) {
     ? `${prog.ops.length} operation${prog.ops.length === 1 ? '' : 's'} · ${prog.passes} pass${prog.passes > 1 ? 'es' : ''} · est. ${prog.minutes < 1 ? Math.round(prog.minutes * 60) + ' s' : prog.minutes.toFixed(1) + ' min'} cutting`
     : ''
   $('code').textContent = state.code
-  ;($('export') as HTMLButtonElement).disabled = !prog || !prog.ops.length
-  ;($('copy') as HTMLButtonElement).disabled = !prog || !prog.ops.length
+  ;($('export') as HTMLButtonElement).disabled = !canExport()
+  ;($('copy') as HTMLButtonElement).disabled = !canExport()
   $('exportHint').textContent = 'Follows your ShopBot post (OpenSBP, SB3 v3.6+). Air-cut once before cutting material.'
   pbUI()
   viewer.set(det, prog, viewOpts(), refit)
@@ -322,9 +407,9 @@ async function saveFile(name: string, text: string) {
   say(`Downloaded ${name}`)
 }
 
-$('export').onclick = () => { if (state.code) void saveFile(fileName(), state.code) }
+$('export').onclick = () => { if (canExport()) void saveFile(fileName(), state.code) }
 $('copy').onclick = async () => {
-  if (!state.code) return
+  if (!canExport()) return
   try { await navigator.clipboard.writeText(state.code); say('Code copied. Paste it into a text file and save it as .sbp.') } catch {
     // Clipboard refused: show the code selected so the viewer can copy it by hand.
     ;($('codeWrap') as HTMLDetailsElement).open = true

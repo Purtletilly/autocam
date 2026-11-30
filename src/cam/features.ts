@@ -40,6 +40,8 @@ export interface Detection {
   parts: PartInfo[]
   features: Feature[]
   warnings: string[]
+  /** Blocking problems found while importing (copied from the STEP model) or detecting features. */
+  errors?: string[]
   unitName: string
 }
 
@@ -65,6 +67,7 @@ function classify(f: PlanarFace): ClassifiedFace {
 
 export function detectFeatures(model: StepModel): Detection {
   const warnings = [...model.warnings]
+  const errors = [...(model.errors ?? [])]
   const parts: PartInfo[] = []
   const features: Feature[] = []
   let n = 0
@@ -73,7 +76,7 @@ export function detectFeatures(model: StepModel): Detection {
     const up = solid.faces.filter((f) => f.nz === 1).map(classify)
     const down = solid.faces.filter((f) => f.nz === -1).map(classify)
     if (!up.length || !down.length) {
-      warnings.push(`${solid.name}: no flat top/bottom faces found - is the sheet lying flat (thickness along Z)?`)
+      errors.push(`${solid.name}: no flat top/bottom faces found - is the sheet lying flat (thickness along Z)?`)
       continue
     }
     if (solid.otherFaces)
@@ -148,8 +151,8 @@ export function detectFeatures(model: StepModel): Detection {
     }
   }
 
-  if (!features.length && !warnings.length) warnings.push('No machinable features found.')
-  return { parts, features, warnings, unitName: model.unitName }
+  if (!features.length && !warnings.length && !errors.length) warnings.push('No machinable features found.')
+  return { parts, features, warnings, errors, unitName: model.unitName }
 }
 
 /** Move everything by (dx, dy) - used to put machine zero where the shop wants it. */
