@@ -853,7 +853,7 @@ class SolidReader {
         continue
       }
       if (!run.length) run = flatten([pc], FLAT_TOL)
-      else { run.pop(); flatten([pc], FLAT_TOL, run) }
+      else flatten([pc], FLAT_TOL, run) // continues from the previous piece's end point
     }
     flush()
     let out = sense ? segs : segs.map(reverseSeg).reverse()
@@ -873,7 +873,7 @@ class SolidReader {
 
 interface SolidOut { solid: StepSolid; errors: string[]; thickness: number; zBot: number; bottoms: PlanarFace[]; label: string }
 
-function readSolid(E: Ents, inst: Instance, m: Mat, label: string): SolidOut {
+function readSolid(E: Ents, inst: Instance, m: Mat, name: string, label: string): SolidOut {
   const errors: string[] = []
   const R = new SolidReader(E, m, inst.unit.toInch)
   const faceRefs = shellFaces(E, inst.solid)
@@ -1018,7 +1018,7 @@ function readSolid(E: Ents, inst: Instance, m: Mat, label: string): SolidOut {
     }
   }
   return {
-    solid: { name: label, faces, otherFaces: 0, id: inst.solid, mirrored: mirrored || undefined },
+    solid: { name, faces, otherFaces: 0, id: inst.solid, mirrored: mirrored || undefined },
     errors, thickness, zBot, bottoms, label,
   }
 }
@@ -1073,14 +1073,14 @@ function overlaps(A: PlanarFace[], B: PlanarFace[]): boolean {
     const contact = findContact([...fa.loops, ...fb.loops].map((l) => l))
     // findContact also reports contacts within one face; faces are already known clean, so any contact is between A and B
     if (contact) return true
+    // no boundary contact: each outline lies wholly inside or outside the other's region, so testing one
+    // boundary point of each outline decides it
     const outerOf = (f: PlanarFace) => f.loops.reduce((b, l) => (Math.abs(loopArea(l)) > Math.abs(loopArea(b)) ? l : b))
     const inRegion = (p: V, f: PlanarFace) => {
       const o = outerOf(f)
       return insideLoop(p, o) && !f.loops.some((l) => l !== o && insideLoop(p, l))
     }
-    if (inRegion(insidePoint(outerOf(fa)), fb) || inRegion(insidePoint(outerOf(fb)), fa)) return true
-    const pa = outerOf(fa)[0].a, pb = outerOf(fb)[0].a
-    if (inRegion(pa, fb) || inRegion(pb, fa)) return true
+    if (inRegion(outerOf(fa)[0].a, fb) || inRegion(outerOf(fb)[0].a, fa)) return true
   }
   return false
 }
@@ -1161,7 +1161,7 @@ export function parseStep(text: string): ParsedStep {
   for (const { inst, name, k } of named) {
     const label = `${name}${name.includes(`#${inst.solid}`) ? '' : ` (#${inst.solid})`}`
     try {
-      const o = readSolid(E, inst, compose(turn, inst.m), name)
+      const o = readSolid(E, inst, compose(turn, inst.m), name, label)
       o.solid.instance = k
       if (o.errors.length) {
         const shown = o.errors.slice(0, MAX_ERRORS_PER_SOLID)
