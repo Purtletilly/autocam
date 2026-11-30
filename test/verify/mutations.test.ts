@@ -2,7 +2,7 @@
 // file must pass. The edits are made on the posted TEXT.
 import { describe, expect, it } from 'vitest'
 import { circle, codes, model, pipeline, rect, sample, summary } from './helpers'
-import { findSection, join, liftLowHops, lines, nums, reverseLap, runPoints, runs, sections, setNums, shiftLines } from './mutate'
+import { findSection, join, lines, nums, reverseLap, runPoints, runs, sections, setNums, shiftLines } from './mutate'
 import type { Code } from '../../src/verify'
 
 const lplate = pipeline(sample('l-plate'), { tool: '0.125' })
@@ -23,9 +23,9 @@ function expectFails(run: typeof lplate, text: string, code: Code) {
 
 describe('unmutated files pass', () => {
   it('l-plate, 1/8 in', () => { const r = lplate.verify(); expect(r.errors, summary(r)).toEqual([]) })
-  it('boss plate (pocket with an island), climb and conventional, low hops lifted', () => {
+  it('boss plate (pocket with an island), climb and conventional', () => {
     for (const run of [bossClimb, bossConv]) {
-      const r = run.verify(liftLowHops(run.text))
+      const r = run.verify()
       expect(r.errors, summary(r)).toEqual([])
       expect(r.stats.judged).toBeGreaterThan(100)
     }
@@ -171,7 +171,7 @@ describe('mutations', () => {
     for (const run of [bossClimb, bossConv]) {
       const dir = run === bossClimb ? 'climb' : 'conventional'
       it(`reversed ${want} lap (${dir}) -> S8 at cut time`, () => {
-        const L = lines(liftLowHops(run.text))
+        const L = lines(run.text)
         reverseLap(L, lapOf(L, want))
         const r = expectFails(run, join(L), 'S8')
         expect(codes(r)).toEqual(['S8'])

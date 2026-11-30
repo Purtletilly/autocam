@@ -111,3 +111,27 @@ export function reverseLap(L: string[], r: { plunge: number; moves: number[] }) 
   const rev = [...pts.slice(0, -1)].reverse() // p(n-1) .. p0
   r.moves.forEach((i, k) => { L[i] = `M3, ${f4(rev[k].x)}, ${f4(rev[k].y)}, ${f4(z)}` })
 }
+
+/**
+ * The opposite of liftLowHops: re-create the recovered generator's low hops (known bug S-4, fixed) in a posted
+ * file, so the verifier tests can show it still catches them. Every "retract to the clearance plane, rapid
+ * across, rapid down to the approach plane" inside an operation (not its first move) becomes an XY rapid at
+ * the approach plane.
+ */
+export function lowerHops(text: string, clearZ = 0.25, approachZ = 0.05): string {
+  const L = lines(text)
+  const out: string[] = []
+  for (let i = 0; i < L.length; i++) {
+    const a = nums(L[i]), b = nums(L[i + 1] ?? ''), c = nums(L[i + 2] ?? '')
+    const is = (l: string, cmd: string) => l?.split(', ')[0] === cmd
+    if (a && b && c && is(L[i], 'J3') && is(L[i + 1], 'J3') && is(L[i + 2], 'J3')
+      && Math.abs(a[2] - clearZ) < 1e-9 && Math.abs(b[2] - clearZ) < 1e-9 && Math.abs(c[2] - approachZ) < 1e-9
+      && b[0] === c[0] && b[1] === c[1] && (a[0] !== b[0] || a[1] !== b[1])) {
+      out.push(`J3, ${f4(a[0])}, ${f4(a[1])}, ${f4(approachZ)}`, `J3, ${f4(b[0])}, ${f4(b[1])}, ${f4(approachZ)}`)
+      i += 2
+      continue
+    }
+    out.push(L[i])
+  }
+  return join(out)
+}

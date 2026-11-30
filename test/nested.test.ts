@@ -58,9 +58,10 @@ describe('nested sheet (20 parts)', () => {
     expect(b.y).toBeCloseTo(21.4, 2)
   })
 
-  it('1/8" bit: no warnings; order is screw holes -> pockets -> other inside cuts -> outlines', () => {
+  it('1/8" bit: no warnings; order is screw holes -> pockets -> other inside cuts; outlines refused (0.1" gaps)', () => {
     const prog = all(0, 0)
     expect(prog.warnings).toEqual([])
+    expect(prog.errors[0]).toMatch(/^The whole file is blocked: 20 cuts would touch a neighbouring part/)
     const rank = (n: string) => /^Blind hole Ø0\.2500/.test(n) ? 0 : /^(Round pocket|Pocket)/.test(n) ? 1 : /^Hole Ø3/.test(n) ? 2 : /^Outer profile/.test(n) ? 3 : 9
     const ranks = prog.ops.map((o) => rank(o.name))
     expect(ranks).not.toContain(9)
@@ -68,7 +69,7 @@ describe('nested sheet (20 parts)', () => {
     expect(ranks.filter((r) => r === 0)).toHaveLength(80)               // 4 screw holes x 20 parts
     expect(ranks.filter((r) => r === 1)).toHaveLength(40)               // counterbore + shoulder x 20
     expect(ranks.filter((r) => r === 2)).toHaveLength(20)               // 3" bores
-    expect(ranks.filter((r) => r === 3)).toHaveLength(20)               // outlines last
+    expect(ranks.filter((r) => r === 3)).toHaveLength(0)                // outlines refused: a neighbour is 0.1" away
   })
 
   it('every pocket path keeps the tool clear of all OTHER parts', () => {
@@ -132,7 +133,7 @@ describe('nested sheet (20 parts)', () => {
     const dimples = prog.ops.filter((o) => /^Blind hole Ø0\.2500/.test(o.name))
     expect(dimples).toHaveLength(80)
     for (const d of dimples) expect(d.cmds.some((c) => c.t === 'arc' || c.t === 'cut')).toBe(false) // plunged
-    const ledgeWarnings = prog.warnings.filter((w) => /Pocket 0\.1250" deep: (Pocket is narrower|Tool cannot reach)/.test(w))
+    const ledgeWarnings = prog.errors.filter((w) => /Pocket 0\.1250" deep \(Part \d+\): (Pocket is narrower|Tool cannot reach)/.test(w))
     const total = ledgeWarnings.reduce((t, w) => t + (/^(\d+)×/.exec(w)?.[1] ? +/^(\d+)×/.exec(w)![1] : 1), 0)
     expect(total).toBe(20)
     expect(prog.ops.filter((o) => /^Pocket/.test(o.name))).toHaveLength(0)
@@ -273,22 +274,24 @@ describe('shoulders on a nested sheet', () => {
   })
 })
 
-describe('work area check', () => {
+describe('work area check (blocking error; the tool-centre extents plus the tool radius)', () => {
+  // Without the outlines (refused on this sheet) the shoulder laps still run r past every part edge.
   const run = (workX: number, workY: number, d = det) =>
     generate(d, 0.125, paramsFor(tools[0], materials[0]), { ...defaultSettings, workX, workY }, new Set(d.features.map((f) => f.id)))
+  const area = (p: ReturnType<typeof run>) => p.errors.filter((e) => /work area/.test(e))
   it('is silent when unset or when the cut file fits', () => {
-    expect(run(0, 0).warnings).toEqual([])
-    expect(run(48, 48).warnings).toEqual([])
+    expect(area(run(0, 0))).toEqual([])
+    expect(area(run(48, 48))).toEqual([])
   })
-  it('warns when the nested sheet (26.65 x 21.3 + tool) does not fit', () => {
-    const w = run(17, 17).warnings
+  it('blocks when the nested sheet (26.65 x 21.3 + tool) does not fit', () => {
+    const w = area(run(17, 17))
     expect(w.some((x) => /26\.\d+" wide.*work area is 17" in X/.test(x))).toBe(true)
     expect(w.some((x) => /21\.\d+" deep.*work area is 17" in Y/.test(x))).toBe(true)
-    expect(run(0, 17).warnings.some((x) => /in X/.test(x))).toBe(false)
+    expect(area(run(0, 17)).some((x) => /in X/.test(x))).toBe(false)
     expect(w.some((x) => /Rotating/.test(x))).toBe(false) // 17 x 17 does not fit either way
   })
   it('suggests rotating only when that would fit', () => {
-    const w = run(21.5, 27).warnings // sheet is 26.78 x 21.43 with the tool: fits only turned 90 degrees
+    const w = area(run(21.5, 27)) // sheet is 26.78 x 21.43 with the tool: fits only turned 90 degrees
     expect(w.some((x) => /wide.*Rotating 90 degrees would fit/.test(x))).toBe(true)
   })
 })

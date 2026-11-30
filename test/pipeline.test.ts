@@ -112,7 +112,7 @@ describe('programs', () => {
     for (const h of holes) expect(h.cmds.some((c) => c.t === 'arc' || c.t === 'cut')).toBe(false) // plunge only
     const b = run('0.25', 'polycarbonate').prog
     expect(b.ops.filter((o) => o.kind === 'hole')).toHaveLength(0)
-    expect(b.warnings.filter((w) => /7 holes .* smaller than the tool/.test(w))).toHaveLength(1)
+    expect(b.errors.filter((w) => /^7 holes .* smaller than the 1\/4 in tool and cannot be cut/.test(w))).toHaveLength(1)
   })
 
   it('posts produce sane output', () => {
