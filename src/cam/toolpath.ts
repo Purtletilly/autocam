@@ -17,6 +17,7 @@ import { Detection, Feature } from './features'
 import { offsetRight } from './offset'
 import { pocketRingsCached } from './pocket'
 import { CLEAR_TOL, clashes, cuttingPath, partMaterials, PartMaterial } from './clearance'
+import { analyzeFragile, FragileSettings, validateFragileSettings } from './fragile'
 
 export type Cmd =
   | { t: 'rapidXY'; x: number; y: number }
@@ -37,7 +38,7 @@ export interface Op {
   part?: string
 }
 
-export interface Settings {
+export interface Settings extends FragileSettings {
   /** Height above the material top for travel moves. */
   clearHeight: number
   /** Height above the material top where the plunge feed starts. */
@@ -50,10 +51,13 @@ export interface Settings {
   workY: number
   /** Round holes up to this diameter are screw holes and are cut first. */
   screwMaxDia: number
+  // FragileSettings (src/cam/fragile.ts): thinWarn / thinBlock (thin walls, ribs, webs, tabs, floor skins; strict
+  // "below", 0 = off) and smallPartWarn (parts smaller than this in X or Y; warning only, 0 = off).
 }
 
 export const defaultSettings: Settings = {
   clearHeight: 0.25, approachHeight: 0.05, overcut: 0.01, direction: 'climb', workX: 0, workY: 0, screwMaxDia: 0.5,
+  thinWarn: 0.06, thinBlock: 0.03, smallPartWarn: 1.0,
 }
 
 export interface Program {
@@ -101,6 +105,7 @@ export function validateSettings(s: Settings): string[] {
     e.push(`Screw hole limit is ${fmtNum(s.screwMaxDia)} in; it must be between 0 and ${L.screwMax} in.`)
   if (s.direction !== 'climb' && s.direction !== 'conventional')
     e.push(`Cut direction must be climb or conventional (got ${typeof s.direction === 'string' ? JSON.stringify(s.direction).replace(/[^\x20-\x7E]/g, '?') : 'nothing'}).`)
+  e.push(...validateFragileSettings(s))
   return e
 }
 
@@ -313,6 +318,12 @@ export function generate(
   const inner: Op[] = []
   const outer: Op[] = []
   const tooSmall: Feature[] = []
+
+  // ---- fragile geometry (W5): thin walls / ribs / webs / tabs, floor skins, small parts ----
+  // Below thinBlock -> errors (block the file, owner may override); below thinWarn and small parts -> warnings.
+  const fragile = analyzeFragile(det, settings, enabled)
+  errors.push(...fragile.errors)
+  warnings.push(...fragile.warnings)
   const where = (f: Feature) => (det.parts.length > 1 ? ` (${f.part})` : '')
 
   for (const f of det.features) {
