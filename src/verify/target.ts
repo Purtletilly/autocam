@@ -244,7 +244,7 @@ export function buildTarget(parts: TPart[], pl: Placement, grid: GridSpec, toolR
     for (const f of p.up) {
       for (const l of f.loops) {
         for (const s of tf(l)) {
-          const pts = segPolyline(s, 1e-4)
+          const pts = segPolyline(s, 2.5e-4)
           distBand(grid, edgeDist, pts, band)
           // Wall = finished material higher than this face on the other side. Probe the middle of the segment.
           const m = pts[Math.floor(pts.length / 2)], m2 = pts[Math.max(0, Math.floor(pts.length / 2) - 1)]
@@ -258,7 +258,7 @@ export function buildTarget(parts: TPart[], pl: Placement, grid: GridSpec, toolR
     }
     for (const o of p.outlines) {
       for (const s of tf(o)) {
-        const pts = segPolyline(s, 1e-4)
+        const pts = segPolyline(s, 2.5e-4)
         distBand(grid, edgeDist, pts, band)
         distBand(grid, outlineDist, pts, band, (c) => { if (cls[c] === CLS_WASTE) part[c] = k })
       }

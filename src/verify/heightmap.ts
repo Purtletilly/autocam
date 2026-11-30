@@ -110,10 +110,10 @@ export class StockSim {
       const y = g.y0 + (j + 0.5) * cs
       let lo = Infinity, hi = -Infinity
       // end discs
-      for (const [px, py] of [[ax, ay], [bx, by]]) {
-        const q = r * r - (y - py) * (y - py)
-        if (q >= 0) { const w = Math.sqrt(q); lo = Math.min(lo, px - w); hi = Math.max(hi, px + w) }
-      }
+      let q = r * r - (y - ay) * (y - ay)
+      if (q >= 0) { const w = Math.sqrt(q); lo = ax - w; hi = ax + w }
+      q = r * r - (y - by) * (y - by)
+      if (q >= 0) { const w = Math.sqrt(q); if (bx - w < lo) lo = bx - w; if (bx + w > hi) hi = bx + w }
       if (L > 1e-12) {
         // rectangle: 0 <= (p-a).u <= L and |(p-a) x u| <= r, both linear in x along the row
         let xl = -Infinity, xh = Infinity

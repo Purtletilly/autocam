@@ -181,28 +181,39 @@ export class DirectionJudge {
     run.forEach((m, k) => { cum[k + 1] = cum[k] + moveLength(m) })
     const pl = this.plunge
     const lo = 0.4 * r, hi = r + 0.75 * cs
+    // start and end directions of every move
+    const tan = new Float64Array(4 * run.length)
+    run.forEach((m, k) => {
+      const a = tangent(m, 0), b = tangent(m, 1)
+      tan[4 * k] = a[0]; tan[4 * k + 1] = a[1]; tan[4 * k + 2] = b[0]; tan[4 * k + 3] = b[1]
+    })
     // 1. material removed by the run, attributed to the nearest point of the path
     for (let q = 0; q < this.nCells; q++) {
       const c = this.cells[q], k0 = this.cellMove[q]
-      const [x, y] = sim.centre(c)
+      const g0 = sim.grid, ci = c % g0.cols
+      const x = g0.x0 + (ci + 0.5) * g0.cell, y = g0.y0 + ((c - ci) / g0.cols + 0.5) * g0.cell
       if (pl && Math.hypot(x - pl.x, y - pl.y) < 2 * r) continue
+      // the nearest point of the whole run is at most as far as the nearest point of the move that cut the cell
+      nearest(run[k0], x, y)
+      if (NR.d < lo) continue
       let a = k0, b = k0
       while (a > 0 && cum[k0] - cum[a] < 2 * r) a--
       while (b < run.length - 1 && cum[b + 1] - cum[k0 + 1] < 2 * r) b++
       let best = Infinity, side = 0, bj = k0
       for (let j = a; j <= b; j++) {
-        const res = nearest(run[j], x, y)
-        if (res.d >= best) continue
-        best = res.d; bj = j
-        if (res.at === 0 && j === 0 || res.at === 1 && j === run.length - 1) { side = 0; continue } // beyond the run's ends
-        if (res.at < 0) { side = res.side; continue }
+        nearest(run[j], x, y)
+        if (NR.d >= best) continue
+        best = NR.d; bj = j
+        if (best < lo) break
+        if (NR.at === 0 && j === 0 || NR.at === 1 && j === run.length - 1) { side = 0; continue } // beyond the run's ends
+        if (NR.at < 0) { side = NR.side; continue }
         // nearest point is a vertex between two moves: judge against the mean direction there
-        const m1 = res.at === 0 ? run[j - 1] : run[j], m2 = res.at === 0 ? run[j] : run[j + 1]
-        const t1 = tangent(m1, 1), t2 = tangent(m2, 0)
-        const vx = res.at === 0 ? m2.x0 : m1.x1, vy = res.at === 0 ? m2.y0 : m1.y1
-        const tx = t1[0] + t2[0], ty = t1[1] + t2[1]
-        const s = tx * (y - vy) - ty * (x - vx)
-        side = Math.hypot(tx, ty) < 1e-6 ? 0 : s > 0 ? 1 : -1
+        const atStart = NR.at === 0
+        const j1 = atStart ? j - 1 : j, j2 = j1 + 1
+        const vx = run[j2].x0, vy = run[j2].y0
+        const tx = tan[4 * j1 + 2] + tan[4 * j2], ty = tan[4 * j1 + 3] + tan[4 * j2 + 1]
+        const sv = tx * (y - vy) - ty * (x - vx)
+        side = Math.hypot(tx, ty) < 1e-6 ? 0 : sv > 0 ? 1 : -1
       }
       if (!side || best < lo || best > hi) continue
       const ch = chunks[chunkOf[bj]]
@@ -217,8 +228,14 @@ export class DirectionJudge {
       const ch = chunks[chunkOf[k]]
       for (let i = 0; i < n; i++) {
         const f = (i + 0.5) / n
-        const [x, y] = pointAt(m, f)
-        const [tx, ty] = tangent(m, f)
+        let x: number, y: number, tx: number, ty: number
+        if (m.arc) {
+          const a = m.arc, t = a.a0 + a.sweep * f, rr = a.r0 + (a.r1 - a.r0) * f, sg = a.sweep >= 0 ? 1 : -1
+          const ct = Math.cos(t), st = Math.sin(t)
+          x = a.cx + rr * ct; y = a.cy + rr * st; tx = -st * sg; ty = ct * sg
+        } else {
+          x = m.x0 + (m.x1 - m.x0) * f; y = m.y0 + (m.y1 - m.y0) * f; tx = tan[4 * k]; ty = tan[4 * k + 1]
+        }
         for (const sgn of [1, -1]) {
           const qx = x - ty * off * sgn, qy = y + tx * off * sgn
           if (pl && Math.hypot(qx - pl.x, qy - pl.y) < 2 * r) continue
@@ -248,7 +265,7 @@ export class DirectionJudge {
       this.judged++
       const climb = side === -1
       if (climb === ctx.climb) continue
-      this.wrong++; if ((globalThis as { VDEBUG?: boolean }).VDEBUG) console.log("S8 chunk", c.first.line, c.len, c.matL, c.matR, c.wallL, c.wallR)
+      this.wrong++
       const m = c.first
       const sec = this.p.sections[m.section]?.name ?? ''
       this.issues.error('S8',
@@ -258,15 +275,6 @@ export class DirectionJudge {
     this.run = []
     this.nCells = 0
   }
-}
-
-/** Point at fraction f of a move. */
-function pointAt(m: Move, f: number): [number, number] {
-  if (m.arc) {
-    const a = m.arc, t = a.a0 + a.sweep * f, rr = a.r0 + (a.r1 - a.r0) * f
-    return [a.cx + rr * Math.cos(t), a.cy + rr * Math.sin(t)]
-  }
-  return [m.x0 + (m.x1 - m.x0) * f, m.y0 + (m.y1 - m.y0) * f]
 }
 
 /** Unit travel direction at fraction f of a move. */
@@ -279,11 +287,11 @@ function tangent(m: Move, f: number): [number, number] {
   return [(m.x1 - m.x0) / l, (m.y1 - m.y0) / l]
 }
 
-/**
- * Nearest point of a move's path to (x, y): distance, side (+1 left of travel, -1 right) and whether the
- * nearest point is the start (at 0), the end (at 1) or inside (at -1).
- */
-function nearest(m: Move, x: number, y: number): { d: number; side: number; at: number } {
+/** Result of nearest(): distance, side (+1 left of travel, -1 right), nearest point at the start (0), end (1) or inside (-1). */
+const NR = { d: 0, side: 0, at: -1 }
+
+/** Nearest point of a move's path to (x, y), written into NR (no allocation: this runs per removed cell). */
+function nearest(m: Move, x: number, y: number): void {
   if (m.arc) {
     const a = m.arc
     let rel = Math.atan2(y - a.cy, x - a.cx) - a.a0
@@ -292,19 +300,22 @@ function nearest(m: Move, x: number, y: number): { d: number; side: number; at: 
     if (rel <= sw) {
       const f = rel / sw, R = a.r0 + (a.r1 - a.r0) * f
       const rho = Math.hypot(x - a.cx, y - a.cy)
-      const inside = rho < R
-      return { d: Math.abs(rho - R), side: inside === (sg > 0) ? 1 : -1, at: -1 }
+      NR.d = Math.abs(rho - R); NR.side = (rho < R) === (sg > 0) ? 1 : -1; NR.at = -1
+      return
     }
     const d0 = Math.hypot(x - m.x0, y - m.y0), d1 = Math.hypot(x - m.x1, y - m.y1)
-    return d0 < d1 ? { d: d0, side: 0, at: 0 } : { d: d1, side: 0, at: 1 }
+    NR.side = 0
+    if (d0 < d1) { NR.d = d0; NR.at = 0 } else { NR.d = d1; NR.at = 1 }
+    return
   }
   const dx = m.x1 - m.x0, dy = m.y1 - m.y0
   const l2 = dx * dx + dy * dy
   const t = l2 > 0 ? ((x - m.x0) * dx + (y - m.y0) * dy) / l2 : 0
-  if (t <= 0) return { d: Math.hypot(x - m.x0, y - m.y0), side: 0, at: 0 }
-  if (t >= 1) return { d: Math.hypot(x - m.x1, y - m.y1), side: 0, at: 1 }
-  const s = (dx * (y - m.y0) - dy * (x - m.x0)) / Math.sqrt(l2)
-  return { d: Math.abs(s), side: s > 0 ? 1 : -1, at: -1 }
+  NR.side = 0
+  if (t <= 0) { NR.d = Math.hypot(x - m.x0, y - m.y0); NR.at = 0; return }
+  if (t >= 1) { NR.d = Math.hypot(x - m.x1, y - m.y1); NR.at = 1; return }
+  const sv = (dx * (y - m.y0) - dy * (x - m.x0)) / Math.sqrt(l2)
+  NR.d = Math.abs(sv); NR.side = sv > 0 ? 1 : -1; NR.at = -1
 }
 
 /** After the simulation: S1 gouge, S2 completeness, S3 separation, S7 placement. */

@@ -112,6 +112,7 @@ export interface Program {
 }
 
 const TAU = Math.PI * 2
+const MOTION = new Set<CmdName>(['J2', 'J3', 'JZ', 'M2', 'M3', 'MZ', 'CG'])
 
 /**
  * Interpret the commands as a ShopBot would. Structure (S10), spindle (S9), feed (S6) and arc geometry (S8)
@@ -251,12 +252,14 @@ export function interpret(parsed: ParsedText): Program {
   if (!ended) issues.error('S10', 'The program has no END: the file is incomplete.')
   else {
     // C7 must come after the last move, right before END.
-    const before = exec.filter((c) => cmds.indexOf(c) < mainEnd)
-    const lastMove = [...before].reverse().find((c) => /^(J|M|CG)/.test(c.name))
-    const lastC7 = [...before].reverse().find((c) => c.name === 'C7')
-    if (!lastC7 || (lastMove && lastC7.line < lastMove.line))
-      issues.error('S9', 'The spindle is not stopped (C7) after the last move.')
-    const tail = exec.filter((c) => cmds.indexOf(c) > mainEnd)
+    let lastMove = -1, lastC7 = -1
+    for (let k = 0; k < mainEnd; k++) {
+      const nm = cmds[k].name
+      if (nm === 'C7') lastC7 = k
+      else if (MOTION.has(nm)) lastMove = k
+    }
+    if (lastC7 < 0 || lastC7 < lastMove) issues.error('S9', 'The spindle is not stopped (C7) after the last move.')
+    const tail = cmds.slice(mainEnd + 1).filter((c) => c.name !== 'BLANK' && c.name !== 'COMMENT')
       .map((c) => c.name === 'CN' ? `CN${c.args[0]}` : c.name === 'LABEL' ? `L:${c.key}` : c.name)
     if (tail.join(' ') !== 'L:UNIT_ERROR CN91 END')
       issues.error('S10', 'After END the file must hold exactly the unit-error block (UNIT_ERROR:, CN, 91, END).')
