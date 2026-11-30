@@ -111,40 +111,43 @@ export interface Exempt { c: V; R: number }
 
 /** Corner-remnant exemption discs (region on the LEFT of every loop). */
 export function exemptions(loops: Loop[], r: number): Exempt[] {
-  // A corner is a joint, or a cluster of joints linked by short (< 0.01 in) segments and by convex arcs smaller
-  // than the tool, judged by its total turn about the virtual corner where the long neighbours' tangents meet.
+  // A corner is any window of the boundary that starts at a joint and runs at most 2r further (several joints,
+  // short segments, small arcs, or a smooth curve tighter than the tool), judged by its total turn about the
+  // virtual corner where the window's end tangents meet.
   const out: Exempt[] = []
   const segLen = (s: Seg) => s.kind === 'line' ? Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y) : s.r * arcSweepOf(s)
+  const disc = (ta: V, A: V, tb: V, B: V, T: number) => {
+    if (T <= 1e-3) return
+    const theta = Math.PI - T
+    if (theta <= 1e-3) return
+    const den = ta.x * tb.y - ta.y * tb.x
+    let c = P((A.x + B.x) / 2, (A.y + B.y) / 2)
+    if (Math.abs(den) > 1e-9) {
+      const t = ((B.x - A.x) * tb.y - (B.y - A.y) * tb.x) / den
+      c = P(A.x + ta.x * t, A.y + ta.y * t)
+    }
+    out.push({ c, R: r / Math.tan(theta / 2) + 0.02 })
+  }
   for (const l of loops) {
     const n = l.length
     if (n < 2) continue
-    const small = (s: Seg) => segLen(s) < 0.01 || (s.kind === 'arc' && s.ccw && s.r < r)
-    const turnAt = (i: number) => {
-      const t0 = tangentAt(l[i], true), t1 = tangentAt(l[(i + 1) % n], false)
+    const turn = l.map((s, i) => {
+      const t0 = tangentAt(s, true), t1 = tangentAt(l[(i + 1) % n], false)
       return Math.atan2(t0.x * t1.y - t0.y * t1.x, t0.x * t1.x + t0.y * t1.y)
-    }
-    if (l.every(small)) continue
+    })
+    const sw = l.map((s) => s.kind === 'arc' ? (s.ccw ? 1 : -1) * arcSweepOf(s) : 0)
+    const len = l.map(segLen)
     for (let i = 0; i < n; i++) {
-      if (small(l[i])) continue
-      let T = turnAt(i), j = (i + 1) % n
-      while (small(l[j])) {
-        const sj = l[j]
-        if (sj.kind === 'arc') T += (sj.ccw ? 1 : -1) * arcSweepOf(sj)
-        T += turnAt(j)
+      let T = turn[i], j = (i + 1) % n, run = 0
+      disc(tangentAt(l[i], true), l[i].b, tangentAt(l[j], false), l[j].a, T)
+      for (let g = 0; g < n - 2 && run + len[j] <= 2 * r; g++) {
+        T += sw[j] + turn[j]
+        run += len[j]
         j = (j + 1) % n
+        disc(tangentAt(l[i], true), l[i].b, tangentAt(l[j], false), l[j].a, T)
       }
-      if (T <= 1e-3) continue
-      const theta = Math.PI - T
-      if (theta <= 1e-3) continue
-      const ta = tangentAt(l[i], true), tb = tangentAt(l[j], false)
-      const den = ta.x * tb.y - ta.y * tb.x
-      const A = l[i].b, B = l[j].a
-      let c = P((A.x + B.x) / 2, (A.y + B.y) / 2)
-      if (Math.abs(den) > 1e-9) {
-        const t = ((B.x - A.x) * tb.y - (B.y - A.y) * tb.x) / den
-        c = P(A.x + ta.x * t, A.y + ta.y * t)
-      }
-      out.push({ c, R: r / Math.tan(theta / 2) + 0.02 })
+      const s = l[i]
+      if (s.kind === 'arc' && s.ccw && s.r < r) disc(tangentAt(s, false), s.a, tangentAt(s, true), s.b, arcSweepOf(s))
     }
   }
   return out

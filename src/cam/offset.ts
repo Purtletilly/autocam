@@ -146,6 +146,18 @@ class SegIndex {
         }
     })
   }
+  /** Indices of segments whose boxes come within `reach` of box b. */
+  candidates(b: BBox, reach: number): number[] {
+    const c = this.cell
+    const out = new Set<number>()
+    for (let x = Math.floor((b.minx - reach) / c); x <= Math.floor((b.maxx + reach) / c); x++)
+      for (let y = Math.floor((b.miny - reach) / c); y <= Math.floor((b.maxy + reach) / c); y++) {
+        const l = this.cells.get(x * 1000003 + y)
+        if (l) for (const i of l) if (!out.has(i) && boxGap(b, this.boxes[i]) <= reach) out.add(i)
+      }
+    return [...out]
+  }
+  box(i: number) { return this.boxes[i] }
   /** Distance from p to the nearest segment, or Infinity when none is within `reach`. */
   nearest(p: V, reach: number): number {
     let best = Infinity
@@ -195,12 +207,13 @@ export function validateOffset(source: Loop, off: Loop, d: number): string | und
       if (dot(endTangent(s), startTangent(n)) < -0.999) return `${TOO_SMALL}: the offset path doubles back (hairpin).`
     }
   }
-  const boxes = off.map(segBox)
-  const sboxes = src.map(segBox)
+  const cellSize = Math.max(2 * d, 0.05)
+  const offIdx = new SegIndex(off, cellSize)
+  const srcIdx = new SegIndex(src, cellSize)
 
   // simple: no two segments cross or touch, except neighbours at their shared end
-  for (let i = 0; i < m; i++) for (let j = i + 1; j < m; j++) {
-    if (boxGap(boxes[i], boxes[j]) > 1e-5) continue
+  for (let i = 0; i < m; i++) for (const j of offIdx.candidates(offIdx.box(i), 1e-5)) {
+    if (j <= i) continue
     const adj = j === i + 1 || (i === 0 && j === m - 1)
     if (!adj) {
       if (segSegDist(off[i], off[j]) < 1e-5) return `${TOO_SMALL}: the offset path would cross itself (a neck or gap is narrower than the tool).`
@@ -214,16 +227,13 @@ export function validateOffset(source: Loop, off: Loop, d: number): string | und
   }
 
   // never nearer than d - NEAR_TOL to the source
-  for (let i = 0; i < m; i++) for (let k = 0; k < src.length; k++) {
-    if (boxGap(boxes[i], sboxes[k]) > d) continue
+  for (let i = 0; i < m; i++) for (const k of srcIdx.candidates(offIdx.box(i), d)) {
     const g = segSegDist(off[i], src[k])
     if (g < d - NEAR_TOL) return `${TOO_SMALL}: the tool path would come within ${g.toFixed(4)}" of the wall (needs ${d.toFixed(4)}").`
   }
 
   // never farther than d + FAR_TOL from the source (catches bridged slots and stray joins)
   const far = d + FAR_TOL
-  const cellSize = Math.max(2 * d, 0.05)
-  const srcIdx = new SegIndex(src, cellSize)
   for (const s of off) {
     const n = Math.max(2, Math.ceil(segLength(s) / 0.01))
     for (let k = 0; k <= n; k++) {
@@ -237,7 +247,6 @@ export function validateOffset(source: Loop, off: Loop, d: number): string | und
   if (src.length > 1) {
     const zones = remnantZones(src, d)
     const cover = d + COVER_TOL
-    const offIdx = new SegIndex(off, cellSize)
     for (const s of src) {
       const n = Math.max(1, Math.ceil(segLength(s) / 0.005))
       for (let k = 0; k <= n; k++) {
@@ -261,36 +270,39 @@ export const SLOT_TURN = 0.35
 export const COVER_TOL = 2e-3
 
 /**
- * Remnant zones of the concave corners of a loop (offset to the right by d): a disc of radius d / tan(theta/2) +
- * 0.02 about each corner, theta = the opening angle. Corners are clusters of joints linked by short (< 0.01")
- * segments or by concave arcs smaller than d, judged by their total turn about their virtual corner.
+ * Remnant zones (offset to the right by d): ground the tool cannot reach in a concave corner. A corner is any
+ * window of the source starting at a joint and running at most 2d further along it (several joints, short
+ * segments, arcs, or a smooth curve tighter than the tool), judged by its total turn T about the virtual corner
+ * where the window's end tangents meet: a disc of radius d / tan(theta/2) + 0.02, theta = pi - |T|. A U turn
+ * (theta ~ 0: a slot end, or a slot narrower than the tool) gets no zone.
  */
 function remnantZones(src: Loop, d: number): { c: V; R: number }[] {
-  const n = src.length
-  const small = (s: Seg) => segLength(s) < 0.01 || (s.kind === 'arc' && !s.ccw && s.r < d)
-  const turnAt = (i: number) => { const t1 = endTangent(src[i]), t2 = startTangent(src[(i + 1) % n]); return Math.atan2(cross(t1, t2), dot(t1, t2)) }
   const zones: { c: V; R: number }[] = []
-  const zone = (inSeg: Seg, outSeg: Seg, T: number, fallback: V) => {
-    if (T > -1e-3) return
-    const theta = Math.PI + T // T < 0 (right turn): opening angle of the corner
-    if (theta <= 1e-3) return // a slot end: no remnant allowed
+  const n = src.length
+  const turns = src.map((_, i) => { const t1 = endTangent(src[i]), t2 = startTangent(src[(i + 1) % n]); return Math.atan2(cross(t1, t2), dot(t1, t2)) })
+  const sweeps = src.map((s) => (s.kind === 'arc' ? (s.ccw ? 1 : -1) * arcSweep(s) : 0))
+  const lens = src.map(segLength)
+  const zone = (inSeg: Seg, outSeg: Seg, T: number) => {
+    const theta = Math.PI + T
+    if (T > -1e-3 || theta <= 1e-3) return
     const t1 = endTangent(inSeg), t2 = startTangent(outSeg)
     const den = cross(t1, t2)
-    let c = fallback
+    let c = inSeg.b
     if (Math.abs(den) > 1e-9) { const t = cross(sub(outSeg.a, inSeg.b), t2) / den; c = add(inSeg.b, mul(t1, t)) }
     zones.push({ c, R: d / Math.tan(theta / 2) + 0.02 })
   }
   for (let i = 0; i < n; i++) {
-    // start a cluster at joint i only if segment i is not itself small (or every segment is small)
-    if (small(src[i]) && !src.every(small)) continue
-    let T = turnAt(i), j = (i + 1) % n, g = 0
-    while (small(src[j]) && g < n) {
-      const sj = src[j]
-      if (sj.kind === 'arc') T += sj.ccw ? arcSweep(sj) : -arcSweep(sj)
-      T += turnAt(j)
-      j = (j + 1) % n; g++
+    let T = turns[i], j = (i + 1) % n, run = 0
+    zone(src[i], src[j], T)
+    for (let g = 0; g < n - 2 && run + lens[j] <= 2 * d; g++) {
+      T += sweeps[j] + turns[j]
+      run += lens[j]
+      j = (j + 1) % n
+      zone(src[i], src[j], T)
     }
-    zone(src[i], src[j], T, src[i].b)
+    // a concave arc on its own (window inside the arc)
+    const s = src[i]
+    if (s.kind === 'arc' && !s.ccw && s.r < d) zone({ kind: 'line', a: sub(s.a, startTangent(s)), b: s.a }, { kind: 'line', a: s.b, b: add(s.b, endTangent(s)) }, -arcSweep(s))
   }
   return zones
 }
@@ -337,14 +349,15 @@ export function offsetRight(loop: Loop, d: number): OffsetResult {
 
   // Drop near-zero input edges. (In a loop of several segments an arc whose ends coincide is a near-zero arc,
   // not a full circle.)
-  const src = loop.filter((s) => !isFullCircle(s) && segLength(s) >= DROP_EDGE)
+  const src = simplifyLines(loop.filter((s) => !isFullCircle(s) && segLength(s) >= DROP_EDGE))
   if (src.length < 2) return { error: `${TOO_SMALL} (degenerate loop).` }
   const n = src.length
 
   // Raw offsets, then join each to the next in loop order. A join only ever trims within the current extents,
   // so nothing flips: whatever is wrong locally is removed by the global trim below.
   const raw = src.map((s) => rawOffset(s, d))
-  const idx = raw.map((_, i) => i).filter((i) => raw[i])
+  let idx = raw.map((_, i) => i).filter((i) => raw[i])
+  idx = dropConsumed(raw, idx, d)
   if (idx.length < 2) return { error: `${TOO_SMALL} (the feature collapses at this tool size).` }
   const cur: Seg[] = idx.map((i) => ({ ...raw[i]! }) as Seg)
   const after: (Seg | null)[] = cur.map(() => null) // connector after element k
@@ -422,25 +435,122 @@ export function offsetRight(loop: Loop, d: number): OffsetResult {
       return { error: `${TOO_SMALL}: a slot or notch is narrower than the tool (its opening is ${dist(va, vb).toFixed(4)}").` }
   }
 
-  // Merge segments shorter than MIN_SEG: neighbours meet at its midpoint.
-  for (let guard = 0; out.length > 2 && guard < 10000; guard++) {
-    let k = -1, kl = MIN_SEG
-    out.forEach((s, i) => { const l = segLength(s); if (l < kl) { kl = l; k = i } })
-    if (k < 0) break
-    const s = out[k]
-    const mid = s.kind === 'line' ? mul(add(s.a, s.b), 0.5) : pointAt(s, 0.5)
-    const L = out.length
-    const prev = out[(k - 1 + L) % L], next = out[(k + 1) % L]
-    out[(k - 1 + L) % L] = { ...prev, b: mid } as Seg
-    out[(k + 1) % L] = { ...next, a: mid } as Seg
-    out = out.filter((_, i) => i !== k)
-  }
+  // Merge segments shorter than MIN_SEG: neighbours meet at its midpoint (moves the path by < MIN_SEG / 2 per
+  // joint; validateOffset re-checks the distance bounds afterwards). Linear passes, so dense spline-flattened
+  // outlines stay fast.
+  out = mergeShort(out)
 
   const bad = validateOffset(loop, out, d)
   if (bad) return { error: bad.startsWith(TOO_SMALL) ? bad : `Offset check failed: ${bad}.` }
   return { loop: out }
 }
 
+
+/**
+ * Short straight offsets swallowed by a concave (right-turn) corner: trimmed at both ends by their neighbours'
+ * crossings they would run backwards. Drop them (worst first) so the neighbours meet directly; otherwise the
+ * sequential join would leave a zig-zag that the global trim cannot see (overlaps are not crossings).
+ */
+function dropConsumed(raw: (Seg | null)[], idx: number[], d: number): number[] {
+  let ids = [...idx]
+  for (let guard = 0; guard < idx.length && ids.length > 2; guard++) {
+    const m = ids.length
+    const joint: (V | null)[] = new Array(m).fill(null)
+    for (let k = 0; k < m; k++) {
+      const A = raw[ids[k]]!, B = raw[ids[(k + 1) % m]]!
+      if (dist(A.b, B.a) < 1e-9 || cross(endTangent(A), startTangent(B)) >= 0) continue
+      const mid = mul(add(A.b, B.a), 0.5)
+      const xs = intersectCarriers(carrierOf(A), carrierOf(B)).filter((x) => dist(x, mid) < d)
+      if (!xs.length) continue
+      xs.sort((p, q) => dist(p, mid) - dist(q, mid))
+      joint[k] = xs[0]
+    }
+    let worst = -1, wv = 0
+    for (let k = 0; k < m; k++) {
+      const e = raw[ids[k]]!
+      if (e.kind !== 'line' || segLength(e) >= d) continue
+      const a = joint[(k - 1 + m) % m] ?? e.a, b = joint[k] ?? e.b
+      const ex = dot(sub(b, a), unit(sub(e.b, e.a)))
+      if (ex < 0 && ex < wv) { wv = ex; worst = k }
+    }
+    if (worst < 0) break
+    ids = ids.filter((_, k) => k !== worst)
+  }
+  return ids
+}
+
+/** Runs of straight segments that stay within this of one chord are offset as that one chord. */
+export const SIMPLIFY_TOL = 5e-6
+
+/**
+ * Greedy chord simplification of runs of LINE segments (spline / ellipse edges flattened by the importer into
+ * thousands of short lines): every dropped vertex is within SIMPLIFY_TOL of the chord that replaces it, so the
+ * geometry moves by at most that. Far fewer, longer segments make the offset fast and free of zig-zags.
+ */
+function simplifyLines(segs: Seg[]): Seg[] {
+  const n = segs.length
+  if (n < 4) return segs
+  // start at a non-line segment or a sharp corner so runs do not wrap
+  let start = segs.findIndex((s) => s.kind === 'arc')
+  if (start < 0) start = 0
+  const order = Array.from({ length: n }, (_, k) => segs[(start + k) % n])
+  const out: Seg[] = []
+  let i = 0
+  while (i < n) {
+    const s = order[i]
+    if (s.kind !== 'line') { out.push(s); i++; continue }
+    let j = i // extend the chord order[i].a -> order[j].b as far as it stays within tolerance
+    for (let k = i + 1; k < n && order[k].kind === 'line'; k++) {
+      const a = s.a, b = order[k].b
+      const L = dist(a, b)
+      if (L < 1e-12) break
+      let okk = true
+      for (let q = i; q < k; q++) {
+        const p = order[q].b
+        if (Math.abs(cross(sub(b, a), sub(p, a))) / L > SIMPLIFY_TOL || dot(sub(p, a), sub(b, a)) < 0 || dot(sub(p, b), sub(a, b)) < 0) { okk = false; break }
+      }
+      if (!okk) break
+      j = k
+      if (k - i > 400) break
+    }
+    out.push(j === i ? s : { kind: 'line', a: s.a, b: order[j].b })
+    i = j + 1
+  }
+  return out.length >= 2 ? out : segs
+}
+
+function mergeShort(segs: Seg[]): Seg[] {
+  let out = segs
+  for (let pass = 0; pass < 6 && out.length > 2; pass++) {
+    if (!out.some((s) => segLength(s) < MIN_SEG)) break
+    const res: Seg[] = []
+    let carry: V | null = null
+    for (const s0 of out) {
+      const s: Seg = carry ? ({ ...s0, a: carry } as Seg) : s0
+      carry = null
+      if (res.length && segLength(s) < MIN_SEG) {
+        const mid: V = s.kind === 'line' ? mul(add(s.a, s.b), 0.5) : pointAt(s, 0.5)
+        res[res.length - 1] = { ...res[res.length - 1], b: mid } as Seg
+        carry = mid
+        continue
+      }
+      res.push(s)
+    }
+    if (carry) res[0] = { ...res[0], a: carry } as Seg
+    // a short first segment: fold it into the last one
+    if (res.length > 2 && segLength(res[0]) < MIN_SEG) {
+      const f = res[0]
+      const mid = f.kind === 'line' ? mul(add(f.a, f.b), 0.5) : pointAt(f, 0.5)
+      res.shift()
+      res[res.length - 1] = { ...res[res.length - 1], b: mid } as Seg
+      res[0] = { ...res[0], a: mid } as Seg
+    }
+    // exact closure
+    for (let k = 0; k < res.length; k++) res[k] = { ...res[k], a: res[(k - 1 + res.length) % res.length].b } as Seg
+    out = res
+  }
+  return out
+}
 
 // ---------------------------------------------------------------------------------------------- global trim
 
@@ -463,11 +573,12 @@ interface Junction { a: Tag; b: Tag; at: V }
 function globalTrim(src: Loop, out: Seg[], tags: Tag[], d: number): { segs: Seg[]; junctions: Junction[] } | string {
   const m = out.length
   if (m < 2) return { segs: out, junctions: [] }
-  const boxes = out.map(segBox)
+  const cellSize = Math.max(2 * d, 0.05)
+  const outIdx = new SegIndex(out, cellSize)
   const splits: { t: number; p: V }[][] = out.map(() => [])
   let any = false
-  for (let i = 0; i < m; i++) for (let j = i + 1; j < m; j++) {
-    if (boxGap(boxes[i], boxes[j]) > 1e-7) continue
+  for (let i = 0; i < m; i++) for (const j of outIdx.candidates(outIdx.box(i), 1e-7)) {
+    if (j <= i) continue
     const adjNext = j === i + 1, adjPrev = i === 0 && j === m - 1
     for (const x of intersectCarriers(carrierOf(out[i]), carrierOf(out[j]))) {
       if (!onSeg(out[i], x, 1e-9) || !onSeg(out[j], x, 1e-9)) continue
@@ -508,13 +619,9 @@ function globalTrim(src: Loop, out: Seg[], tags: Tag[], d: number): { segs: Seg[
     }
   }
   // A piece is kept only if no part of it comes nearer than d to the source (exact segment distances).
-  const sboxes = src.map(segBox)
+  const srcIdx = new SegIndex(src, cellSize)
   const clear = (s: Seg) => {
-    const b = segBox(s)
-    for (let q = 0; q < src.length; q++) {
-      if (boxGap(b, sboxes[q]) > d) continue
-      if (segSegDist(s, src[q]) < d - 1e-5) return false
-    }
+    for (const q of srcIdx.candidates(segBox(s), d)) if (segSegDist(s, src[q]) < d - 1e-5) return false
     return true
   }
   for (const pc of pieces) pc.ok = pc.segs.every(clear)
