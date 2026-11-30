@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="claude:viewport-fit-sides" content="cover" />
+  <title>CNC Slicer</title>
+  </head>
+<body>
+  <header>
+    <h1>CNC Slicer</h1>
+    <span id="fileName" class="muted">no file</span>
+    <span class="spacer"></span>
+    <label class="btn" for="file">Open STEP…</label>
+    <input id="file" type="file" accept=".step,.stp,.STEP,.STP" hidden />
+    <button id="sample" class="btn ghost">Sample: L-plate</button>
+    <button id="sample2" class="btn ghost">Sample: counterbore</button>
+    <button id="sample3" class="btn ghost">Sample: nested sheet</button>
+  </header>
+
+  <main>
+    <aside id="left">
+      <section>
+        <h2>Tool &amp; material</h2>
+        <label>Tool <select id="tool"></select></label>
+        <label>Material <select id="material"></select></label>
+        <p id="toolHint" class="hint"></p>
+      </section>
+
+      <section>
+        <h2>Cutting parameters</h2>
+        <div class="grid2">
+          <label>Spindle (rpm) <input id="rpm" type="number" step="100" /></label>
+          <label>Feed XY (in/min) <input id="feedXY" type="number" step="1" /></label>
+          <label>Plunge (in/min) <input id="feedPlunge" type="number" step="0.5" /></label>
+          <label>Stepdown (% dia) <input id="stepdownPct" type="number" step="5" min="5" /></label>
+          <label>Stepover (% dia) <input id="stepoverPct" type="number" step="5" min="5" /></label>
+        </div>
+        <p id="paramHint" class="hint"></p>
+        <button id="resetParams" class="btn ghost small">Reset to chart</button>
+      </section>
+
+      <section>
+        <h2>Operation</h2>
+        <label>Cut direction
+          <select id="direction"><option value="climb">Climb</option><option value="conventional">Conventional</option></select>
+        </label>
+        <div class="grid2">
+          <label>Overcut below sheet (in) <input id="overcut" type="number" step="0.005" min="0" /></label>
+          <label>Clear height (in) <input id="clearHeight" type="number" step="0.05" min="0.05" /></label>
+          <label>Approach (in) <input id="approachHeight" type="number" step="0.01" min="0.01" /></label>
+          <label>Screw hole max Ø (in) <input id="screwMaxDia" type="number" step="0.05" min="0" /></label>
+        </div>
+        <p class="hint">Entry is always a vertical plunge, no lead-in / lead-out.</p>
+      </section>
+
+      <section>
+        <h2>Output</h2>
+        <p class="hint">ShopBot (OpenSBP .sbp)</p>
+        <div class="grid2">
+          <label>Work area X (in) <input id="workX" type="number" step="1" min="0" placeholder="optional" /></label>
+          <label>Work area Y (in) <input id="workY" type="number" step="1" min="0" placeholder="optional" /></label>
+        </div>
+        <div class="row">
+          <button id="copy" type="button" class="btn">Copy code</button>
+          <button id="export" type="button" class="btn primary">Save .sbp</button>
+        </div>
+        <p id="exportStatus" class="hint" role="status" aria-live="polite"></p>
+        <p id="exportHint" class="hint"></p>
+      </section>
+    </aside>
+
+    <section id="stage">
+      <div id="canvasWrap"><canvas id="cv"></canvas><div id="drop">Drop a STEP file here</div></div>
+      <div id="play" role="group" aria-label="Playback">
+        <button id="pbReset" type="button" class="btn small" aria-label="Restart" title="Restart">⏮</button>
+        <button id="pbPlay" type="button" class="btn small" aria-label="Play" title="Play / pause">▶</button>
+        <button id="pbNext" type="button" class="btn small" aria-label="Next operation" title="Next operation">⏭</button>
+        <input id="pbSlider" type="range" min="0" max="5000" value="0" aria-label="Playback position" />
+        <select id="pbSpeed" aria-label="Playback speed">
+          <option value="auto">Whole job in 20 s</option>
+          <option value="1">Real time</option>
+          <option value="10">10×</option>
+          <option value="60">60×</option>
+          <option value="300">300×</option>
+          <option value="1000">1000×</option>
+        </select>
+        <span id="pbReadout" class="muted"></span>
+      </div>
+      <div id="bar">
+        <label class="inline"><input id="showPath" type="checkbox" checked /> Toolpath</label>
+        <label class="inline"><input id="showTool" type="checkbox" checked /> Tool size</label>
+        <span class="spacer"></span>
+        <span id="stats" class="muted"></span>
+      </div>
+      <details id="codeWrap"><summary>Code preview</summary><pre id="code"></pre></details>
+    </section>
+
+    <aside id="right">
+      <section>
+        <h2>Datum &amp; orientation</h2>
+        <div class="datumRow">
+          <div id="datum" class="datum" role="radiogroup" aria-label="XY datum: corner of the cut file bounding box">
+            <button type="button" class="corner tl" role="radio" data-c="tl" aria-label="Top-left corner"></button>
+            <button type="button" class="corner tr" role="radio" data-c="tr" aria-label="Top-right corner"></button>
+            <button type="button" class="corner bl" role="radio" data-c="bl" aria-label="Bottom-left corner"></button>
+            <button type="button" class="corner br" role="radio" data-c="br" aria-label="Bottom-right corner"></button>
+            <span class="datumText">X0 Y0<br>at selected corner</span>
+          </div>
+          <div class="rot">
+            <button id="rotCCW" type="button" class="btn small">⟲ Rotate CCW 90°</button>
+            <button id="rotCW" type="button" class="btn small">⟳ Rotate CW 90°</button>
+            <div id="rotLabel" class="hint"></div>
+          </div>
+        </div>
+        <p class="hint">Corners are the corners of the whole cut file's bounding box. Z0 is the top of the stock; stock thickness is the part thickness.</p>
+      </section>
+      <section>
+        <h2>Part</h2>
+        <div id="partInfo" class="muted">–</div>
+      </section>
+      <section>
+        <h2>Detected features</h2>
+        <ul id="features"></ul>
+      </section>
+      <section>
+        <h2>Warnings</h2>
+        <ul id="warnings" class="warn"></ul>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,57 @@
+{
+  "_note": "Tool -> material tree. Edit this file to change cutting data. Feeds are inches/minute; diameters are inches. Tool numbers are not stored: they are 1, 2, 3... in order of increasing diameter.",
+  "defaults": {
+    "rpm": 12000,
+    "plungeFactor": 0.25,
+    "entry": "vertical plunge, no lead-in / lead-out"
+  },
+  "materials": [
+    {
+      "id": "polycarbonate",
+      "name": "Polycarbonate",
+      "stepdownPct": 100,
+      "stepoverPct": 100
+    },
+    {
+      "id": "aluminum",
+      "name": "Aluminum",
+      "stepdownPct": 50,
+      "stepoverPct": 100
+    }
+  ],
+  "tools": [
+    {
+      "id": "0.125",
+      "name": "1/8\"",
+      "diameter": 0.125,
+      "flutes": 2,
+      "type": "upcut",
+      "feed": {
+        "polycarbonate": 30,
+        "aluminum": 15
+      }
+    },
+    {
+      "id": "0.1875",
+      "name": "3/16\"",
+      "diameter": 0.1875,
+      "flutes": 2,
+      "type": "upcut",
+      "feed": {
+        "polycarbonate": 45,
+        "aluminum": 30
+      }
+    },
+    {
+      "id": "0.25",
+      "name": "1/4\"",
+      "diameter": 0.25,
+      "flutes": 2,
+      "type": "upcut",
+      "feed": {
+        "polycarbonate": 60,
+        "aluminum": 40
+      }
+    }
+  ]
+}
